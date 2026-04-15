@@ -39,6 +39,9 @@ describe( 'startContainer', () => {
 			},
 		} ) );
 		vi.doMock( '../src/stats', () => ( {
+			increment: vi.fn(),
+			decrement: vi.fn(),
+			gauge: vi.fn(),
 			timing: vi.fn(),
 		} ) );
 		jest.doMock( '../src/health', () => ( {
