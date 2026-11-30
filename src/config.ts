@@ -8,6 +8,8 @@ type AppConfig = Readonly< {
 	envs: EnvsConfig;
 	allowedDockerRepositories: AllowedDockerRepositories;
 	allowedLabels: AllowedLabels;
+	maxCommitAgeHours: number;
+	maxTrunkBaseAgeHours: number;
 	proxyRetry: number;
 } >;
 
@@ -47,6 +49,12 @@ export const config: AppConfig = {
 	allowedLabels: {
 		'com.a8c.target': 'calypso-live',
 	},
+
+	// Only branch heads committed within this many hours are built and served.
+	maxCommitAgeHours: 24,
+
+	// Only branches including trunk as of this many hours ago are built and served.
+	maxTrunkBaseAgeHours: 24,
 
 	// When the proxy to the container fails with a ECONNRESET error, retry this number
 	// of times.

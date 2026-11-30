@@ -3,8 +3,15 @@ import express from 'express';
 import expressSession from 'express-session';
 
 // internal
-import { getCommitHashForBranch, refreshRemoteBranches, CommitHash, RunEnv } from './api';
+import {
+	getCommitHashForBranch,
+	isServableCommit,
+	refreshRemoteBranches,
+	CommitHash,
+	RunEnv,
+} from './api';
 import { config } from './config';
+import { NotBranchHead } from './error';
 
 const hashPattern = /(?:^|.*?\.)(\w*)-?hash-([a-f0-9]+)\./;
 
@@ -102,28 +109,36 @@ export function redirectHashFromQueryStringToSubdomain(
 	res.end();
 }
 
-export function determineCommitHash(
+async function resolveCommitHash(
 	req: express.Request,
 	res: express.Response,
 	next: express.NextFunction
 ) {
-	const isHashInSession = !! req.session.commitHash;
-	const subdomainCommitHash = getCommitHashFromSubdomain( req.headers.host );
+	const commitHash = getCommitHashFromSubdomain( req.headers.host ) || req.session.commitHash;
 
-	if ( isHashInSession && ! subdomainCommitHash ) {
-		next();
-		return;
-	}
-
-	if ( ! subdomainCommitHash ) {
+	if ( ! commitHash ) {
 		// @todo Render a nicer page here.
 		res.send( 'Please specify a branch to load' );
 		return;
 	}
 
-	req.session.commitHash = subdomainCommitHash;
+	if ( ! ( await isServableCommit( commitHash ) ) ) {
+		delete req.session.commitHash;
+		next( new NotBranchHead( commitHash ) );
+		return;
+	}
+
+	req.session.commitHash = commitHash;
 
 	next();
+}
+
+export function determineCommitHash(
+	req: express.Request,
+	res: express.Response,
+	next: express.NextFunction
+) {
+	resolveCommitHash( req, res, next ).catch( next );
 }
 
 export function determineEnvironment(

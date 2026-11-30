@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { FakeGit, mockGit } from './fake-git';
+
 const REPO = 'registry.a8c.com/calypso/app';
 const SHA = '20ab23234e264bedc031b01e29efa0c6494b0948';
 const OTHER_SHA = 'feedfacefeedfacefeedfacefeedfacefeedface';
@@ -7,6 +9,16 @@ const COMMIT_IMAGE = `${ REPO }:commit-${ SHA }`;
 const BUILD_IMAGE = `${ REPO }:build-208013`;
 const VALID_LABELS = { 'com.a8c.target': 'calypso-live' };
 const REGISTRY_404 = '(HTTP code 404) unexpected - manifest unknown';
+const IMAGE_REFUSED =
+	'Only images built from the latest commit of a branch, committed in the last 24 hours and including trunk as of 24 hours ago, can be loaded.';
+const SUPERSEDED_SHA = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+const SUPERSEDED_ON_OLD_TRUNK = 'cafebabecafebabecafebabecafebabecafebabe';
+const OLD_TRUNK = '6666666666666666666666666666666666666666';
+const TRUNK_BASE = '7777777777777777777777777777777777777777';
+const UNFETCHED_SHA = 'abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd';
+const HOURS_OVER_MAX_AGE = 25;
+const ONE_HOUR_IN_SECONDS = 60 * 60;
+const hoursAgo = ( hours: number ) => Math.floor( Date.now() / 1000 ) - hours * ONE_HOUR_IN_SECONDS;
 const NEW_CONTAINER = {
 	Id: 'new-container',
 	Image: COMMIT_IMAGE,
@@ -20,12 +32,13 @@ type LocalImage = {
 	RepoTags: string[];
 	Labels?: Record< string, string >;
 	Created: number;
-	sha: string;
+	sha?: string;
 };
 
 describe( 'image-runner middleware', () => {
 	let localImages: LocalImage[];
 	let containers: any[];
+	let git: FakeGit;
 	const inspect = vi.fn();
 	const tag = vi.fn();
 	const createContainer = vi.fn();
@@ -33,7 +46,7 @@ describe( 'image-runner middleware', () => {
 	const followProgress = vi.fn();
 
 	// Loads the modules against a mocked Docker daemon holding `localImages`.
-	async function loadModules() {
+	async function loadModules( { refreshed = true } = {} ) {
 		vi.doMock( 'dockerode', () => ( {
 			// A function, not an arrow, as dserve constructs it with `new`.
 			default: vi.fn( function () {
@@ -53,15 +66,22 @@ describe( 'image-runner middleware', () => {
 
 		const api = await import( '../src/api' );
 		await api.refreshLocalImages();
-		return import( '../src/image-runner' );
+		await api.refreshContainers();
+		if ( refreshed ) {
+			await api.refreshRemoteBranches();
+		}
+		return {
+			...( await import( '../src/image-runner' ) ),
+			...( await import( '../src/error' ) ),
+		};
 	}
 
 	// Runs the middleware, resolving once it redirects or hands an error to next().
-	function request( middleware: Function, image: string ) {
+	function request( middleware: Function, image: string, host = 'calypso.live' ) {
 		return new Promise< { redirect?: string; error?: any } >( resolve => {
 			const req = {
-				query: { image },
-				headers: { host: 'calypso.live' },
+				query: image ? { image } : {},
+				headers: { host },
 				secure: true,
 				path: '/',
 			};
@@ -83,7 +103,12 @@ describe( 'image-runner middleware', () => {
 
 		inspect.mockImplementation( async ( id: string ) => {
 			const image = localImages.find( candidate => candidate.Id === id );
-			return { Id: id, Config: { Env: [ 'PATH=/usr/bin', `COMMIT_SHA=${ image.sha }` ] } };
+			const commitEnv = image.sha ? [ `COMMIT_SHA=${ image.sha }` ] : [];
+			return {
+				Id: id,
+				Created: new Date( image.Created * 1000 ).toISOString(),
+				Config: { Env: [ 'PATH=/usr/bin', ...commitEnv ] },
+			};
 		} );
 		tag.mockImplementation( async ( id: string, options: { repo: string; tag: string } ) => {
 			localImages
@@ -101,7 +126,128 @@ describe( 'image-runner middleware', () => {
 			l: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 		} ) );
 		vi.doMock( '../src/stats', () => ( { timing: vi.fn() } ) );
+
+		git = mockGit();
+		git.landOnTrunk( OLD_TRUNK, 72 );
+		git.landOnTrunk( TRUNK_BASE, 30 );
+		git.push( 'feature', SUPERSEDED_ON_OLD_TRUNK, 1, OLD_TRUNK );
+		git.clone.add( SUPERSEDED_ON_OLD_TRUNK );
+		git.push( 'feature', SUPERSEDED_SHA );
+		git.push( 'feature', SHA );
+		git.clone.add( SUPERSEDED_SHA );
+		git.push( 'trunk', OTHER_SHA, HOURS_OVER_MAX_AGE );
 	} );
+
+	// Calypso e2e loads `?image=<repo>:build-N`; a push during the run must not break it.
+	test.each( [
+		[ 'a recent branch head, built long ago', SHA, 100, true ],
+		[ 'a superseded commit, built within the grace period', SUPERSEDED_SHA, hoursAgo( 2 ), true ],
+		[ 'a superseded commit, built before the grace period', SUPERSEDED_SHA, hoursAgo( 4 ), false ],
+		[ 'a branch head older than the max commit age', OTHER_SHA, hoursAgo( 4 ), false ],
+		[
+			'a superseded commit missing trunk as of the max base age, built within the grace period',
+			SUPERSEDED_ON_OLD_TRUNK,
+			hoursAgo( 2 ),
+			false,
+		],
+		[ 'no commit, built within the grace period', undefined, hoursAgo( 2 ), false ],
+		[
+			'a commit never fetched, built within the grace period',
+			UNFETCHED_SHA,
+			hoursAgo( 2 ),
+			false,
+		],
+	] )( 'image built from %s', async ( _name, sha, created, servable ) => {
+		localImages = [
+			{
+				Id: 'sha256:build',
+				RepoTags: [ BUILD_IMAGE ],
+				Labels: VALID_LABELS,
+				Created: created,
+				sha,
+			},
+		];
+		const { middleware, ImageNotBranchHead } = await loadModules();
+
+		const result = await request( middleware, BUILD_IMAGE );
+
+		if ( servable ) {
+			expect( result ).toEqual( { redirect: 'https://container-happy-turing.calypso.live/' } );
+			return;
+		}
+		expect( result.error ).toBeInstanceOf( ImageNotBranchHead );
+		expect( result.error.message ).toBe( IMAGE_REFUSED );
+		expect( createContainer ).not.toHaveBeenCalled();
+	} );
+
+	// After a restart, the trunk base is unknown until the first fetch ends.
+	test( 'waits for the first fetch to run a grace-period image', async () => {
+		localImages = [
+			{
+				Id: 'sha256:build',
+				RepoTags: [ BUILD_IMAGE ],
+				Labels: VALID_LABELS,
+				Created: hoursAgo( 2 ),
+				sha: SUPERSEDED_SHA,
+			},
+		];
+		const { middleware } = await loadModules( { refreshed: false } );
+
+		const result = await request( middleware, BUILD_IMAGE );
+
+		expect( result ).toEqual( { redirect: 'https://container-happy-turing.calypso.live/' } );
+	} );
+
+	test( 'does not redirect to an existing container of a superseded commit', async () => {
+		localImages = [
+			{
+				Id: 'sha256:build',
+				RepoTags: [ BUILD_IMAGE ],
+				Labels: VALID_LABELS,
+				Created: 100,
+				sha: SUPERSEDED_SHA,
+			},
+		];
+		containers = [ { ...NEW_CONTAINER, Image: BUILD_IMAGE, ImageID: 'sha256:build' } ];
+		const { middleware, ImageNotBranchHead } = await loadModules();
+
+		const result = await request( middleware, BUILD_IMAGE );
+
+		expect( result.error ).toBeInstanceOf( ImageNotBranchHead );
+	} );
+
+	test.each( [
+		[ 'refuses', 'before', 100, IMAGE_REFUSED ],
+		// Served: reaches the proxy step, which fails on the portless container.
+		[ 'serves', 'within', hoursAgo( 2 ), 'Could not find port for container happy_turing' ],
+	] )(
+		'%s the container of a superseded commit built %s the grace period',
+		async ( _verb, _when, created, expectedError ) => {
+			localImages = [
+				{
+					Id: 'sha256:build',
+					RepoTags: [ BUILD_IMAGE ],
+					Labels: VALID_LABELS,
+					Created: created,
+					sha: SUPERSEDED_SHA,
+				},
+			];
+			containers = [
+				{
+					...NEW_CONTAINER,
+					Image: BUILD_IMAGE,
+					ImageID: 'sha256:build',
+					State: 'running',
+					Ports: [],
+				},
+			];
+			const { middleware } = await loadModules();
+
+			const result = await request( middleware, undefined, 'container-happy-turing.calypso.live' );
+
+			expect( result.error.message ).toBe( expectedError );
+		}
+	);
 
 	test( 'tags a local image built from the commit when the registry dropped the tag', async () => {
 		localImages = [

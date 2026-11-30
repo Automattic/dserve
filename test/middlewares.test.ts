@@ -1,0 +1,272 @@
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+
+import { FakeGit, mockGit } from './fake-git';
+
+const HEAD = '1111111111111111111111111111111111111111';
+const SUPERSEDED = '2222222222222222222222222222222222222222';
+const STALE_HEAD = '3333333333333333333333333333333333333333';
+const UNKNOWN = '4444444444444444444444444444444444444444';
+const JUST_PUSHED = '5555555555555555555555555555555555555555';
+const HOURS_OVER_MAX_AGE = 25;
+const OLD_TRUNK = '6666666666666666666666666666666666666666';
+const TRUNK_BASE = '7777777777777777777777777777777777777777';
+const NEWER_TRUNK_BASE = '8888888888888888888888888888888888888888';
+const ON_OLD_TRUNK = '9999999999999999999999999999999999999999';
+const RECENT_TRUNK = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const ON_NEWER_TRUNK = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const REFUSED =
+	'Only the latest commit of a branch, committed in the last 24 hours and including trunk as of 24 hours ago, can be loaded. Use the full commit SHA of a branch head, or ?branch=<name>.';
+
+describe( 'determineCommitHash', () => {
+	let git: FakeGit;
+
+	async function loadModules( { refreshed = true } = {} ) {
+		vi.doMock( 'dockerode', () => ( { default: vi.fn( function () {} ) } ) );
+		vi.doMock( '../src/builder', () => ( { pendingHashes: new Set() } ) );
+		vi.doMock( '../src/logger', () => ( {
+			l: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+		} ) );
+		vi.doMock( '../src/stats', () => ( { timing: vi.fn() } ) );
+
+		const api = await import( '../src/api' );
+		if ( refreshed ) {
+			await api.refreshRemoteBranches();
+		}
+		return {
+			...( await import( '../src/middlewares' ) ),
+			...( await import( '../src/error' ) ),
+		};
+	}
+
+	// Runs the middleware, resolving with what it passed to next().
+	function request( middleware: Function, host: string, session: Record< string, string > ) {
+		return new Promise< any >( resolve => {
+			middleware( { headers: { host }, session }, { send: vi.fn() }, resolve );
+		} );
+	}
+
+	beforeEach( async () => {
+		vi.resetModules();
+		git = mockGit();
+		git.landOnTrunk( OLD_TRUNK, 72 );
+		git.landOnTrunk( TRUNK_BASE, 30 );
+		git.push( 'feature', SUPERSEDED );
+		git.clone.add( SUPERSEDED );
+		git.push( 'feature', HEAD );
+		git.push( 'abandoned', STALE_HEAD, HOURS_OVER_MAX_AGE );
+		// Old code force-pushed with a fresh committer date.
+		git.push( 'force-pushed', ON_OLD_TRUNK, 1, OLD_TRUNK );
+	} );
+
+	// The subdomain wins over the commit a previous request left in the session.
+	// The head needs trunk as of the max base age, not the latest trunk.
+	test( 'loads a recent branch head', async () => {
+		git.landOnTrunk( RECENT_TRUNK, 1 );
+		const { determineCommitHash } = await loadModules();
+		const session: Record< string, string > = { commitHash: SUPERSEDED };
+
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, session );
+
+		expect( error ).toBeUndefined();
+		expect( session.commitHash ).toBe( HEAD );
+	} );
+
+	// Fetching only for full SHAs missing from the clone keeps stale links from fetching on every request.
+	test.each( [
+		[ 'superseded commit', SUPERSEDED, 0 ],
+		[ 'branch head older than the max commit age', STALE_HEAD, 0 ],
+		[ 'recent branch head missing trunk as of the max base age', ON_OLD_TRUNK, 0 ],
+		[ 'abbreviated branch head', HEAD.slice( 0, 7 ), 0 ],
+		[ 'unknown commit', UNKNOWN, 1 ],
+	] )( 'refuses a %s', async ( _name, sha, expectedFetches ) => {
+		const { determineCommitHash, NotBranchHead } = await loadModules();
+		const fetchesBefore = git.fetches;
+		const session: Record< string, string > = {};
+
+		const error = await request( determineCommitHash, `hash-${ sha }.calypso.live`, session );
+
+		expect( error ).toBeInstanceOf( NotBranchHead );
+		expect( error.message ).toBe( REFUSED );
+		expect( session.commitHash ).toBeUndefined();
+		expect( git.fetches - fetchesBefore ).toBe( expectedFetches );
+	} );
+
+	test( 'refuses a head once the trunk base moves past it', async () => {
+		const { determineCommitHash, NotBranchHead } = await loadModules();
+		const api = await import( '../src/api' );
+		const loadedBefore = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+		git.landOnTrunk( NEWER_TRUNK_BASE, 26 );
+
+		await api.refreshRemoteBranches();
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+
+		expect( loadedBefore ).toBeUndefined();
+		expect( error ).toBeInstanceOf( NotBranchHead );
+	} );
+
+	test( 'loads a just-pushed head without waiting for the gc after the fetch', async () => {
+		const { determineCommitHash } = await loadModules();
+		git.gc = () => new Promise( () => undefined );
+		git.push( 'feature', JUST_PUSHED );
+		const session: Record< string, string > = {};
+
+		const outcome = await Promise.race( [
+			request( determineCommitHash, `hash-${ JUST_PUSHED }.calypso.live`, session ).then(
+				() => 'loaded'
+			),
+			new Promise( resolve => setTimeout( () => resolve( 'waiting on gc' ), 100 ) ),
+		] );
+
+		expect( outcome ).toBe( 'loaded' );
+		expect( session.commitHash ).toBe( JUST_PUSHED );
+	} );
+
+	// git gc docs: gc alongside another writer risks corrupting the repository.
+	test( 'fetches only after a running gc ends', async () => {
+		let endGc: () => void;
+		git.gc = () => new Promise< void >( resolve => ( endGc = resolve ) );
+		await loadModules();
+		const api = await import( '../src/api' );
+		const fetchesBefore = git.fetches;
+
+		const refresh = api.refreshRemoteBranches();
+		await new Promise( resolve => setTimeout( resolve, 10 ) );
+		const fetchesDuringGc = git.fetches - fetchesBefore;
+		endGc();
+		await refresh;
+
+		expect( fetchesDuringGc ).toBe( 0 );
+		expect( git.fetches - fetchesBefore ).toBe( 1 );
+	} );
+
+	test( 'keeps the last trunk base when finding it fails', async () => {
+		const { determineCommitHash } = await loadModules();
+		const api = await import( '../src/api' );
+		git.trunkError = new Error( 'rev-list failed' );
+
+		await api.refreshRemoteBranches();
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+
+		expect( error ).toBeUndefined();
+	} );
+
+	// Fetching per request would queue all traffic behind fetch and gc.
+	test( 'refuses heads without fetching while the trunk base is unknown', async () => {
+		git.trunkError = new Error( 'rev-list failed' );
+		const { determineCommitHash, NotBranchHead } = await loadModules();
+		const fetchesBefore = git.fetches;
+
+		await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+
+		expect( error ).toBeInstanceOf( NotBranchHead );
+		expect( git.fetches - fetchesBefore ).toBe( 0 );
+	} );
+
+	test( 'refuses a head whose check was in flight when the trunk base moved past it', async () => {
+		const { determineCommitHash, NotBranchHead } = await loadModules();
+		const api = await import( '../src/api' );
+		let endCheck: () => void;
+		git.holdAncestry = new Promise< void >( resolve => ( endCheck = resolve ) );
+		const inFlight = request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+		await new Promise( resolve => setTimeout( resolve, 10 ) );
+		git.holdAncestry = undefined;
+		git.landOnTrunk( NEWER_TRUNK_BASE, 26 );
+		git.push( 'other', ON_NEWER_TRUNK );
+		await api.refreshRemoteBranches();
+		await request( determineCommitHash, `hash-${ ON_NEWER_TRUNK }.calypso.live`, {} );
+		endCheck();
+		await inFlight;
+
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+
+		expect( error ).toBeInstanceOf( NotBranchHead );
+	} );
+
+	test( 'keeps the last branch map when listing branches fails', async () => {
+		const { determineCommitHash } = await loadModules();
+		const api = await import( '../src/api' );
+		git.listError = new Error( 'for-each-ref failed' );
+
+		await api.refreshRemoteBranches();
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+
+		expect( error ).toBeUndefined();
+	} );
+
+	// Builds clone the repo.
+	test.each( [ [ 'skips', [ HEAD ], 0 ], [ 'runs', [], 1 ] ] )(
+		'%s the gc after a fetch when builds pending: %s',
+		async ( _verb, pending, expectedGcs ) => {
+			await loadModules();
+			const api = await import( '../src/api' );
+			const { pendingHashes } = await import( '../src/builder' );
+			pending.forEach( hash => pendingHashes.add( hash ) );
+			const gc = vi.fn( async () => undefined );
+			git.gc = gc;
+
+			await api.refreshRemoteBranches();
+
+			expect( gc ).toHaveBeenCalledTimes( expectedGcs );
+		}
+	);
+
+	// After a restart, the branch map is empty until the first fetch ends; heads in the clone must still load.
+	test( 'waits for the first fetch to load a head already in the clone', async () => {
+		const { determineCommitHash } = await loadModules( { refreshed: false } );
+		git.clone.add( HEAD );
+		const session: Record< string, string > = {};
+
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, session );
+
+		expect( error ).toBeUndefined();
+		expect( session.commitHash ).toBe( HEAD );
+		expect( git.fetches ).toBe( 1 );
+	} );
+
+	test( 'fetches once to load a head pushed since the last fetch', async () => {
+		const { determineCommitHash } = await loadModules();
+		git.push( 'feature', JUST_PUSHED );
+		const session: Record< string, string > = {};
+
+		const error = await request(
+			determineCommitHash,
+			`hash-${ JUST_PUSHED }.calypso.live`,
+			session
+		);
+
+		expect( error ).toBeUndefined();
+		expect( session.commitHash ).toBe( JUST_PUSHED );
+	} );
+
+	test( 'hands a git failure to the error handler without loading the commit', async () => {
+		const { determineCommitHash } = await loadModules();
+		git.clone.delete( HEAD );
+		const session: Record< string, string > = {};
+
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, session );
+
+		expect( error.message ).toBe( `unknown commit ${ HEAD }` );
+		expect( session.commitHash ).toBeUndefined();
+	} );
+
+	test( 'loads a session commit still a branch head', async () => {
+		const { determineCommitHash } = await loadModules();
+		const session: Record< string, string > = { commitHash: HEAD };
+
+		const error = await request( determineCommitHash, 'calypso.live', session );
+
+		expect( error ).toBeUndefined();
+		expect( session.commitHash ).toBe( HEAD );
+	} );
+
+	test( 'refuses and forgets a session commit no longer a branch head', async () => {
+		const { determineCommitHash, NotBranchHead } = await loadModules();
+		const session: Record< string, string > = { commitHash: SUPERSEDED };
+
+		const error = await request( determineCommitHash, 'calypso.live', session );
+
+		expect( error ).toBeInstanceOf( NotBranchHead );
+		expect( session.commitHash ).toBeUndefined();
+	} );
+} );

@@ -52,7 +52,18 @@ import {
 	cleanupExpiredContainers,
 	getDockerDiagnostics,
 } from './api';
-import { ContainerError, ImageError, ImageNotFound, InvalidImage, InvalidRegistry } from './error';
+import {
+	ContainerError,
+	ImageError,
+	ImageNotBranchHead,
+	ImageNotFound,
+	InvalidImage,
+	InvalidRegistry,
+	NotBranchHead,
+} from './error';
+
+// Refused commits and images never become servable again: they only age.
+const HTTP_GONE = 410;
 
 const startedServerAt = new Date();
 increment( 'server_start' );
@@ -247,6 +258,18 @@ calypsoServer.use(
 		if (err instanceof InvalidImage) {
 			l.warn( {err, url:req.originalUrl, image:err.imageName});
 			res.status(403).send(err.message);
+			return;
+		}
+
+		if (err instanceof ImageNotBranchHead) {
+			l.warn( {err, url:req.originalUrl, image:err.imageName});
+			res.status(HTTP_GONE).send(err.message);
+			return;
+		}
+
+		if (err instanceof NotBranchHead) {
+			l.warn( {err, url:req.originalUrl, commitHash:err.commitHash});
+			res.status(HTTP_GONE).send(err.message);
 			return;
 		}
 

@@ -3,12 +3,12 @@ import os from 'os';
 import { spawn } from 'child_process';
 import path from 'path';
 
-import { CommitHash, getImageName, refreshLocalImages, refreshRemoteBranches } from './api';
+import { CommitHash, getImageName, refreshLocalImages, waitForGc } from './api';
 import { config } from './config';
 import { closeLogger, l, getLoggerForBuild } from './logger';
 import { ONE_SECOND, ONE_MINUTE } from './constants';
 import { increment, timing, gauge } from './stats';
-import { checkoutCommit, cloneRepo, hasCommit } from './git';
+import { checkoutCommit, cloneRepo } from './git';
 import { pathExists } from './file-utils';
 
 export const MAX_CONCURRENT_BUILDS = 4;
@@ -58,32 +58,8 @@ export async function cleanupBuildDir( hash: CommitHash ) {
 	return rm( buildDir, { recursive: true, force: true } );
 }
 
-const waitingOnCommits: Set< CommitHash > = new Set();
-async function waitForCommit( commitHash: CommitHash ): Promise< boolean > {
-	const repoDir = path.join( __dirname, '..', 'repos', 'wp-calypso' );
-	if ( await hasCommit( repoDir, commitHash ) ) {
-		return true;
-	}
-
-	await refreshRemoteBranches();
-	return hasCommit( repoDir, commitHash );
-}
-
-export async function addToBuildQueue( commitHash: CommitHash ) {
-	if ( waitingOnCommits.has( commitHash ) ) {
-		return;
-	}
-	waitingOnCommits.add( commitHash );
-	try {
-		const foundCommit = await waitForCommit( commitHash );
-		if ( ! foundCommit ) {
-			l.error( { commitHash }, 'Cannot find commit' );
-			return;
-		}
-	} finally {
-		waitingOnCommits.delete( commitHash );
-	}
-
+// Callers pass commits `isServableCommit` accepted: `determineCommitHash` gates every request.
+export function addToBuildQueue( commitHash: CommitHash ) {
 	if ( buildQueue.includes( commitHash ) || pendingHashes.has( commitHash ) ) {
 		return;
 	}
@@ -225,6 +201,7 @@ export async function buildImageForHash( commitHash: CommitHash ): Promise< void
 		const cloneStart = Date.now();
 		buildLogger.info( 'Cloning git repo' );
 		const calypsoDir = path.join( __dirname, '../repos', 'wp-calypso' );
+		await waitForGc();
 		await cloneRepo( calypsoDir, repoDir );
 		buildLogger.info( 'Finished cloning repo' );
 		const cloneTime = Date.now() - cloneStart;

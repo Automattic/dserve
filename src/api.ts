@@ -13,10 +13,14 @@ import {
 	ensureRepoCloned,
 	fetchRemoteBranches,
 	gcRepo,
+	getCommitTime,
+	getTrunkCommitBefore,
+	hasCommit,
+	isAncestor,
 	listRemoteBranches,
 } from './git';
 
-import { CONTAINER_EXPIRY_TIME } from './constants';
+import { CONTAINER_EXPIRY_TIME, IMAGE_GRACE_PERIOD, ONE_HOUR } from './constants';
 import { timing } from './stats';
 import { ContainerError, ImageError } from './error';
 import { pathExists } from './file-utils';
@@ -29,6 +33,7 @@ type APIState = {
 	pullingImages: Map< ImageName, Promise< DockerodeStream > >;
 	remoteBranches: Map< BranchName, CommitHash >;
 	startingContainers: Map< CommitHash, Promise< ContainerInfo > >;
+	trunkBase?: CommitHash;
 };
 
 export const state: APIState = {
@@ -47,6 +52,16 @@ export const docker = new Docker();
 const COMMIT_TAG_PATTERN = /^(?<repo>.+):(?<tag>commit-(?<sha>[0-9a-f]{40}))$/;
 // Env var holding the commit an image was built from, set by wp-calypso's Dockerfile.
 const COMMIT_SHA_ENV = 'COMMIT_SHA';
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const CALYPSO_DIR = path.join( __dirname, '../repos', 'wp-calypso' );
+
+type ImageDetails = { commit?: CommitHash; createdAt: number };
+// Keyed by commit SHA / image Id: both values never change.
+const commitTimes: Map< CommitHash, number > = new Map();
+const imageDetails: Map< string, ImageDetails > = new Map();
+// Whether each commit includes `trunkBase`; cleared when it moves.
+const includesTrunkBase: Map< CommitHash, boolean > = new Map();
+let includesTrunkBaseOf: CommitHash;
 
 type DockerBuildBackend = 'buildkit' | 'classic' | 'unknown';
 type DockerDiagnostics = {
@@ -494,19 +509,16 @@ export function getPortForContainer( hash: CommitHash, env: RunEnv ): number | b
 }
 
 async function getRemoteBranches(): Promise< Map< string, string > > {
-	const repoDir = path.join( __dirname, '../repos' );
-	const calypsoDir = path.join( repoDir, 'wp-calypso' );
-
 	const start = Date.now();
 
 	try {
-		await ensureRepoCloned( `https://github.com/${ config.repo.project }`, calypsoDir );
-		await fetchRemoteBranches( calypsoDir );
+		await ensureRepoCloned( `https://github.com/${ config.repo.project }`, CALYPSO_DIR );
+		await fetchRemoteBranches( CALYPSO_DIR );
 	} catch ( err ) {
 		l.error( { err }, 'Could not fetch repo to update branches list' );
 	}
 
-	if ( ! ( await pathExists( calypsoDir ) ) ) {
+	if ( ! ( await pathExists( CALYPSO_DIR ) ) ) {
 		l.error( 'Something went very wrong while trying to refresh branches' );
 		return;
 	}
@@ -514,18 +526,7 @@ async function getRemoteBranches(): Promise< Map< string, string > > {
 	timing( 'git.refresh', Date.now() - start );
 
 	try {
-		const branchToCommitHashMap = await listRemoteBranches( calypsoDir );
-
-		// gc the repo if no builds are running
-		if ( pendingHashes.size === 0 ) {
-			try {
-				await gcRepo( calypsoDir );
-			} catch ( err ) {
-				l.error( { err }, 'git gc failed' );
-			}
-		}
-
-		return branchToCommitHashMap;
+		return await listRemoteBranches( CALYPSO_DIR );
 	} catch ( err ) {
 		l.error(
 			{ err, repository: config.repo.project },
@@ -535,6 +536,26 @@ async function getRemoteBranches(): Promise< Map< string, string > > {
 	}
 }
 
+async function gcRepoWhenIdle() {
+	// Builds clone the repo.
+	if ( pendingHashes.size > 0 ) {
+		return;
+	}
+
+	try {
+		await gcRepo( CALYPSO_DIR );
+	} catch ( err ) {
+		l.error( { err }, 'git gc failed' );
+	}
+}
+
+// Requests wait on refreshes: gc runs after one, not inside it.
+let gcPromise: Promise< void > = Promise.resolve();
+
+// Clones of the repo fail while gc runs.
+export function waitForGc() {
+	return gcPromise;
+}
 let refreshingPromise: Promise< any > = null;
 export async function refreshRemoteBranches() {
 	if ( refreshingPromise ) {
@@ -542,14 +563,20 @@ export async function refreshRemoteBranches() {
 	}
 
 	refreshingPromise = ( async () => {
+		// git gc docs: gc alongside another writer risks corrupting the repository.
+		await gcPromise;
 		const branches = await getRemoteBranches();
 
 		if ( branches ) {
+			// Set with the branch map: requests wait for the first refresh only while that map is empty.
+			const trunkBase = await findTrunkBase();
 			state.branchHashes = new Map(
 				Array.from( branches ).map( ( [ a, b ] ) => [ b, a ] as [ CommitHash, BranchName ] )
 			);
 
 			state.remoteBranches = branches;
+			state.trunkBase = trunkBase;
+			gcPromise = gcRepoWhenIdle();
 		}
 	} )();
 
@@ -562,6 +589,54 @@ export async function refreshRemoteBranches() {
 	return refreshingPromise;
 }
 
+// Trunk as of `config.maxTrunkBaseAgeHours` ago; the last one found if git fails.
+async function findTrunkBase() {
+	try {
+		return await getTrunkCommitBefore(
+			CALYPSO_DIR,
+			Date.now() - config.maxTrunkBaseAgeHours * ONE_HOUR
+		);
+	} catch ( err ) {
+		l.error( { err }, 'Could not find the trunk base' );
+		return state.trunkBase;
+	}
+}
+
+// Whether `hash` includes trunk as of `config.maxTrunkBaseAgeHours` ago.
+async function hasTrunkBase( hash: CommitHash ) {
+	// Unknown until the first fetch after a restart ends.
+	if ( state.branchHashes.size === 0 ) {
+		await refreshRemoteBranches();
+	}
+
+	const base = state.trunkBase;
+	if ( ! base ) {
+		return false;
+	}
+
+	if ( includesTrunkBaseOf !== base ) {
+		includesTrunkBase.clear();
+		includesTrunkBaseOf = base;
+	}
+
+	if ( includesTrunkBase.has( hash ) ) {
+		return includesTrunkBase.get( hash );
+	}
+
+	// Images can carry commits never fetched.
+	if ( ! ( await hasCommit( CALYPSO_DIR, hash ) ) ) {
+		return false;
+	}
+
+	const includes = await isAncestor( CALYPSO_DIR, base, hash );
+	// The base can move while git runs.
+	if ( includesTrunkBaseOf === base ) {
+		includesTrunkBase.set( hash, includes );
+	}
+
+	return includes;
+}
+
 export function getBranchHashes() {
 	return state.branchHashes;
 }
@@ -572,6 +647,79 @@ export function getKnownBranches() {
 
 export function getCommitHashForBranch( branch: BranchName ): CommitHash | undefined {
 	return state.remoteBranches.get( branch );
+}
+
+async function isBranchHead( hash: CommitHash ) {
+	// Empty until the first fetch after a restart ends.
+	if ( state.branchHashes.size === 0 ) {
+		await refreshRemoteBranches();
+	}
+
+	if ( state.branchHashes.has( hash ) ) {
+		return true;
+	}
+
+	// Only a full SHA missing from the clone can be a head pushed since the last fetch.
+	if ( ! FULL_SHA_PATTERN.test( hash ) || ( await hasCommit( CALYPSO_DIR, hash ) ) ) {
+		return false;
+	}
+
+	await refreshRemoteBranches();
+	return state.branchHashes.has( hash );
+}
+
+/**
+ * Whether `hash` is the head of an `origin` branch, committed within `config.maxCommitAgeHours`,
+ * including trunk as of `config.maxTrunkBaseAgeHours` ago.
+ * Only these commits are built and served, to contain builds, images and containers.
+ */
+export async function isServableCommit( hash: CommitHash ): Promise< boolean > {
+	if ( ! ( await isBranchHead( hash ) ) ) {
+		return false;
+	}
+
+	if ( ! commitTimes.has( hash ) ) {
+		commitTimes.set( hash, await getCommitTime( CALYPSO_DIR, hash ) );
+	}
+
+	if ( Date.now() - commitTimes.get( hash ) > config.maxCommitAgeHours * ONE_HOUR ) {
+		return false;
+	}
+
+	return hasTrunkBase( hash );
+}
+
+async function getImageDetails( imageId: string ): Promise< ImageDetails > {
+	if ( imageDetails.has( imageId ) ) {
+		return imageDetails.get( imageId );
+	}
+
+	const { Config, Created } = await docker.getImage( imageId ).inspect();
+	const commitEnv = ( Config.Env || [] ).find( env => env.startsWith( `${ COMMIT_SHA_ENV }=` ) );
+	const details = {
+		commit: commitEnv && commitEnv.slice( COMMIT_SHA_ENV.length + 1 ),
+		createdAt: Date.parse( Created ),
+	};
+	imageDetails.set( imageId, details );
+
+	return details;
+}
+
+/**
+ * Whether the image runs: built from a servable commit, or within `IMAGE_GRACE_PERIOD`
+ * from a commit including the trunk base.
+ */
+export async function isServableImage( imageId: string ): Promise< boolean > {
+	const { commit, createdAt } = await getImageDetails( imageId );
+	if ( ! commit ) {
+		return false;
+	}
+
+	if ( Date.now() - createdAt < IMAGE_GRACE_PERIOD ) {
+		return hasTrunkBase( commit );
+	}
+
+	return isServableCommit( commit );
 }
 
 export function touchCommit( hash: CommitHash, env?: RunEnv ) {
