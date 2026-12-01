@@ -180,6 +180,26 @@ describe( 'image-runner middleware', () => {
 		expect( createContainer ).not.toHaveBeenCalled();
 	} );
 
+	// Only the hash route can carry a head pushed since the last fetch.
+	test( 'refuses an image built before the grace period from a commit never fetched without fetching', async () => {
+		localImages = [
+			{
+				Id: 'sha256:build',
+				RepoTags: [ BUILD_IMAGE ],
+				Labels: VALID_LABELS,
+				Created: hoursAgo( 4 ),
+				sha: UNFETCHED_SHA,
+			},
+		];
+		const { middleware, ImageNotBranchHead } = await loadModules();
+		const fetchesBefore = git.fetches;
+
+		const result = await request( middleware, BUILD_IMAGE );
+
+		expect( result.error ).toBeInstanceOf( ImageNotBranchHead );
+		expect( git.fetches - fetchesBefore ).toBe( 0 );
+	} );
+
 	// After a restart, the trunk base is unknown until the first fetch ends.
 	test( 'waits for the first fetch to run a grace-period image', async () => {
 		localImages = [

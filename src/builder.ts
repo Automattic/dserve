@@ -3,7 +3,14 @@ import os from 'os';
 import { spawn } from 'child_process';
 import path from 'path';
 
-import { CommitHash, getImageName, refreshLocalImages, waitForGc } from './api';
+import {
+	CommitHash,
+	getImageName,
+	isServableCommit,
+	OnMissingCommit,
+	refreshLocalImages,
+	waitForGc,
+} from './api';
 import { config } from './config';
 import { closeLogger, l, getLoggerForBuild } from './logger';
 import { ONE_SECOND, ONE_MINUTE } from './constants';
@@ -169,6 +176,17 @@ export async function buildImageForHash( commitHash: CommitHash ): Promise< void
 	const imageName = getImageName( commitHash );
 	let imageStart: number;
 	let shouldCleanup = false;
+
+	// A push can supersede the commit while it waits in the queue.
+	// Queued commits were fetched. Nothing awaits builds: a rejection here would go unhandled.
+	const servable = await isServableCommit( commitHash, OnMissingCommit.Refuse ).catch( err => {
+		l.error( { err, commitHash }, 'Could not check the commit before building it' );
+		return false;
+	} );
+	if ( ! servable ) {
+		l.info( { commitHash }, 'Skipping build of a commit no longer servable' );
+		return;
+	}
 
 	if ( await isBuildInProgress( commitHash ) ) {
 		l.info( { commitHash, buildDir }, 'Skipping build because a build is already in progress' );

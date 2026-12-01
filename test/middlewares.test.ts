@@ -183,6 +183,19 @@ describe( 'determineCommitHash', () => {
 		expect( error ).toBeInstanceOf( NotBranchHead );
 	} );
 
+	// Retries are left to the refresh loop.
+	test( 'refreshes once for requests while the first refresh failed', async () => {
+		git.listError = new Error( 'for-each-ref failed' );
+		const { determineCommitHash, NotBranchHead } = await loadModules( { refreshed: false } );
+		git.clone.add( HEAD );
+
+		await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+		const error = await request( determineCommitHash, `hash-${ HEAD }.calypso.live`, {} );
+
+		expect( error ).toBeInstanceOf( NotBranchHead );
+		expect( git.fetches ).toBe( 1 );
+	} );
+
 	test( 'keeps the last branch map when listing branches fails', async () => {
 		const { determineCommitHash } = await loadModules();
 		const api = await import( '../src/api' );

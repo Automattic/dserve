@@ -63,6 +63,12 @@ const imageDetails: Map< string, ImageDetails > = new Map();
 const includesTrunkBase: Map< CommitHash, boolean > = new Map();
 let includesTrunkBaseOf: CommitHash;
 
+// What a full SHA missing from the clone triggers: a fetch, as it can be a head pushed since the last one, or a refusal.
+export enum OnMissingCommit {
+	Fetch,
+	Refuse,
+}
+
 type DockerBuildBackend = 'buildkit' | 'classic' | 'unknown';
 type DockerDiagnostics = {
 	endpoint: string;
@@ -589,6 +595,16 @@ export async function refreshRemoteBranches() {
 	return refreshingPromise;
 }
 
+// Requests wait on the first refresh after a restart only; later ones are left to the refresh loop.
+let firstRefresh: Promise< void >;
+function waitForFirstRefresh() {
+	if ( ! firstRefresh ) {
+		firstRefresh = refreshRemoteBranches();
+	}
+
+	return firstRefresh;
+}
+
 // Trunk as of `config.maxTrunkBaseAgeHours` ago; the last one found if git fails.
 async function findTrunkBase() {
 	try {
@@ -606,7 +622,7 @@ async function findTrunkBase() {
 async function hasTrunkBase( hash: CommitHash ) {
 	// Unknown until the first fetch after a restart ends.
 	if ( state.branchHashes.size === 0 ) {
-		await refreshRemoteBranches();
+		await waitForFirstRefresh();
 	}
 
 	const base = state.trunkBase;
@@ -649,10 +665,10 @@ export function getCommitHashForBranch( branch: BranchName ): CommitHash | undef
 	return state.remoteBranches.get( branch );
 }
 
-async function isBranchHead( hash: CommitHash ) {
+async function isBranchHead( hash: CommitHash, onMissing: OnMissingCommit ) {
 	// Empty until the first fetch after a restart ends.
 	if ( state.branchHashes.size === 0 ) {
-		await refreshRemoteBranches();
+		await waitForFirstRefresh();
 	}
 
 	if ( state.branchHashes.has( hash ) ) {
@@ -660,7 +676,11 @@ async function isBranchHead( hash: CommitHash ) {
 	}
 
 	// Only a full SHA missing from the clone can be a head pushed since the last fetch.
-	if ( ! FULL_SHA_PATTERN.test( hash ) || ( await hasCommit( CALYPSO_DIR, hash ) ) ) {
+	if (
+		onMissing === OnMissingCommit.Refuse ||
+		! FULL_SHA_PATTERN.test( hash ) ||
+		( await hasCommit( CALYPSO_DIR, hash ) )
+	) {
 		return false;
 	}
 
@@ -673,8 +693,11 @@ async function isBranchHead( hash: CommitHash ) {
  * including trunk as of `config.maxTrunkBaseAgeHours` ago.
  * Only these commits are built and served, to contain builds, images and containers.
  */
-export async function isServableCommit( hash: CommitHash ): Promise< boolean > {
-	if ( ! ( await isBranchHead( hash ) ) ) {
+export async function isServableCommit(
+	hash: CommitHash,
+	onMissing = OnMissingCommit.Fetch
+): Promise< boolean > {
+	if ( ! ( await isBranchHead( hash, onMissing ) ) ) {
 		return false;
 	}
 
@@ -719,7 +742,8 @@ export async function isServableImage( imageId: string ): Promise< boolean > {
 		return hasTrunkBase( commit );
 	}
 
-	return isServableCommit( commit );
+	// Built over `IMAGE_GRACE_PERIOD` ago: a head since then is already fetched.
+	return isServableCommit( commit, OnMissingCommit.Refuse );
 }
 
 export function touchCommit( hash: CommitHash, env?: RunEnv ) {

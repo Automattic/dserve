@@ -48,6 +48,7 @@ import { increment } from './stats';
 import {
 	refreshLocalImages,
 	refreshRemoteBranches,
+	waitForGc,
 	refreshContainers,
 	cleanupExpiredContainers,
 	getDockerDiagnostics,
@@ -349,7 +350,8 @@ if ( process.env.NODE_ENV !== 'test' ) {
 
 	loop( refreshLocalImages, 5 * ONE_SECOND );
 	loop( refreshContainers, 5 * ONE_SECOND );
-	loop( refreshRemoteBranches, ONE_MINUTE );
+	// gc runs after a refresh: waiting for it keeps gc time inside the interval.
+	loop( () => refreshRemoteBranches().then( waitForGc ), ONE_MINUTE );
 	// Wait a bit before starting the expired container cleanup.
 	// This gives us some time to accumulate accesses to existing containers across app restarts
 	setTimeout( () => loop( cleanupExpiredContainers, ONE_MINUTE ), TEN_MINUTES );
