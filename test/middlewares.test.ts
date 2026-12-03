@@ -19,6 +19,8 @@ const NEWER_TRUNK_BASE = '8888888888888888888888888888888888888888';
 const ON_OLD_TRUNK = '9999999999999999999999999999999999999999';
 const RECENT_TRUNK = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const ON_NEWER_TRUNK = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const ON_DEMAND_FETCH_INTERVAL_MS = 10 * 1000;
+const NO_HASH = 'could not find a hash for that branch';
 const REFUSED =
 	'Only the latest commit of a branch, committed in the last 24 hours and including trunk as of 24 hours ago, can be loaded. Use the full commit SHA of a branch head, or ?branch=<name>.';
 
@@ -47,6 +49,19 @@ describe( 'determineCommitHash', () => {
 	function request( middleware: Function, host: string, session: Record< string, string > ) {
 		return new Promise< any >( resolve => {
 			middleware( { headers: { host }, session }, { send: vi.fn() }, resolve );
+		} );
+	}
+
+	// Runs the middleware, resolving with the redirect URLs, bodies sent and errors passed on once it answers.
+	function redirect( middleware: Function, query: Record< string, string > ) {
+		return new Promise< unknown[] >( resolve => {
+			const answers: unknown[] = [];
+			const answer = ( url: unknown ) => {
+				answers.push( url );
+				resolve( answers );
+			};
+			const res = { redirect: answer, send: answer, end: vi.fn() };
+			middleware( { query, headers: { host: 'calypso.live' }, path: '/' }, res, answer );
 		} );
 	}
 
@@ -288,6 +303,82 @@ describe( 'determineCommitHash', () => {
 
 		expect( error ).toBeUndefined();
 		expect( session.commitHash ).toBe( HEAD );
+	} );
+
+	// Requests for unknown SHAs must not each cost a fetch.
+	test( 'fetches at most once per interval for unknown commits', async () => {
+		const { determineCommitHash, redirectHashFromQueryStringToSubdomain } = await loadModules();
+		vi.useFakeTimers( { toFake: [ 'setTimeout', 'Date' ] } );
+		const fetchesBefore = git.fetches;
+
+		await request( determineCommitHash, `hash-${ UNKNOWN }.calypso.live`, {} );
+		const later = redirect( redirectHashFromQueryStringToSubdomain, { branch: 'nope' } );
+		await vi.advanceTimersByTimeAsync( ON_DEMAND_FETCH_INTERVAL_MS - 1 );
+		const fetchesWithinInterval = git.fetches - fetchesBefore;
+		await vi.advanceTimersByTimeAsync( 1 );
+		await later;
+		vi.useRealTimers();
+
+		expect( fetchesWithinInterval ).toBe( 1 );
+		expect( git.fetches - fetchesBefore ).toBe( 2 );
+	} );
+
+	// Joining the running fetch would miss the head.
+	test( 'fetches again for a head pushed while a fetch runs', async () => {
+		const { determineCommitHash } = await loadModules();
+		vi.useFakeTimers( { toFake: [ 'setTimeout', 'Date' ] } );
+		const fetchesBefore = git.fetches;
+		let endFetch: () => void;
+		git.holdFetch = new Promise( resolve => ( endFetch = resolve ) );
+
+		const first = request( determineCommitHash, `hash-${ UNKNOWN }.calypso.live`, {} );
+		while ( git.fetches === fetchesBefore ) {
+			await Promise.resolve();
+		}
+		git.push( 'feature', JUST_PUSHED );
+		const session: Record< string, string > = {};
+		const second = request( determineCommitHash, `hash-${ JUST_PUSHED }.calypso.live`, session );
+		git.holdFetch = undefined;
+		endFetch();
+		await first;
+		await vi.advanceTimersByTimeAsync( ON_DEMAND_FETCH_INTERVAL_MS );
+		const error = await second;
+		vi.useRealTimers();
+
+		expect( error ).toBeUndefined();
+		expect( session.commitHash ).toBe( JUST_PUSHED );
+	} );
+
+	describe( 'redirectHashFromQueryStringToSubdomain', () => {
+		test.each( [
+			[ 'a full SHA', { hash: HEAD }, `https://hash-${ HEAD }.calypso.live/` ],
+			[ 'a configured env', { branch: 'feature', env: 'jetpack' }, `https://jetpack-hash-${ HEAD }.calypso.live/` ],
+			[ 'an unknown env', { branch: 'feature', env: 'unknown-env' }, `https://hash-${ HEAD }.calypso.live/` ],
+		] )( 'answers %s', async ( _, query, expected ) => {
+			const { redirectHashFromQueryStringToSubdomain } = await loadModules();
+
+			expect( await redirect( redirectHashFromQueryStringToSubdomain, query ) ).toEqual( [ expected ] );
+		} );
+
+		test( 'refuses a non-SHA hash without redirecting', async () => {
+			const { redirectHashFromQueryStringToSubdomain, NotBranchHead } = await loadModules();
+
+			const answers = await redirect( redirectHashFromQueryStringToSubdomain, {
+				hash: 'not-a-sha',
+			} );
+
+			expect( answers ).toEqual( [ expect.any( NotBranchHead ) ] );
+		} );
+
+		test( 'fetches once for an unknown branch', async () => {
+			const { redirectHashFromQueryStringToSubdomain } = await loadModules();
+			const fetchesBefore = git.fetches;
+
+			const answer = await redirect( redirectHashFromQueryStringToSubdomain, { branch: 'nope' } );
+
+			expect( answer ).toEqual( [ NO_HASH ] );
+			expect( git.fetches - fetchesBefore ).toBe( 1 );
+		} );
 	} );
 
 	test( 'refuses and forgets a session commit no longer a branch head', async () => {

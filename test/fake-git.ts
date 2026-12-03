@@ -24,6 +24,8 @@ export type FakeGit = {
 	trunkError?: Error;
 	// Set to hold ancestry checks open until it resolves.
 	holdAncestry?: Promise< void >;
+	// Set to hold fetches open until it resolves; they fetch what `origin` held when they started.
+	holdFetch?: Promise< void >;
 	// Pushes `sha`, committed `hoursAgo` on top of trunk commit `base` (default: latest), as the head of `branch` on `origin`.
 	push: ( branch: string, sha: string, hoursAgo?: number, base?: string ) => void;
 	// Lands `sha` on trunk `hoursAgo`.
@@ -64,8 +66,10 @@ export function mockGit(): FakeGit {
 		checkoutCommit: vi.fn( async () => undefined ),
 		fetchRemoteBranches: vi.fn( async () => {
 			git.fetches++;
-			fetched = new Map( git.origin );
-			git.origin.forEach( sha => git.clone.add( sha ) );
+			const pushed = new Map( git.origin );
+			await git.holdFetch;
+			fetched = pushed;
+			pushed.forEach( sha => git.clone.add( sha ) );
 		} ),
 		listRemoteBranches: vi.fn( async () => {
 			if ( git.listError ) {

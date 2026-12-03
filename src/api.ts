@@ -20,7 +20,7 @@ import {
 	listRemoteBranches,
 } from './git';
 
-import { CONTAINER_EXPIRY_TIME, IMAGE_GRACE_PERIOD, ONE_HOUR } from './constants';
+import { CONTAINER_EXPIRY_TIME, IMAGE_GRACE_PERIOD, ONE_HOUR, ONE_SECOND } from './constants';
 import { timing } from './stats';
 import { ContainerError, ImageError } from './error';
 import { pathExists } from './file-utils';
@@ -52,7 +52,7 @@ export const docker = new Docker();
 const COMMIT_TAG_PATTERN = /^(?<repo>.+):(?<tag>commit-(?<sha>[0-9a-f]{40}))$/;
 // Env var holding the commit an image was built from, set by wp-calypso's Dockerfile.
 const COMMIT_SHA_ENV = 'COMMIT_SHA';
-const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/;
+export const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/;
 // Committer clock skew allowed; a later date would keep a head servable past the max commit age.
 const MAX_CLOCK_SKEW = ONE_HOUR;
 const CALYPSO_DIR = path.join( __dirname, '../repos', 'wp-calypso' );
@@ -597,6 +597,30 @@ export async function refreshRemoteBranches() {
 	return refreshingPromise;
 }
 
+// Fetches for requests of unknown commits and branches run at most once per this, to bound git load.
+const ON_DEMAND_FETCH_INTERVAL = 10 * ONE_SECOND;
+let lastOnDemandFetch = -Infinity;
+let onDemandFetch: Promise< void >;
+
+// Refresh for a request; requests waiting for the interval to end share it.
+export function refreshOnDemand() {
+	if ( onDemandFetch ) {
+		return onDemandFetch;
+	}
+
+	const wait = lastOnDemandFetch + ON_DEMAND_FETCH_INTERVAL - Date.now();
+	const intervalEnd =
+		wait > 0 ? new Promise( resolve => setTimeout( resolve, wait ) ) : Promise.resolve();
+	onDemandFetch = intervalEnd.then( () => {
+		// Requests from here on can be for heads this fetch misses.
+		onDemandFetch = null;
+		lastOnDemandFetch = Date.now();
+		return refreshRemoteBranches();
+	} );
+
+	return onDemandFetch;
+}
+
 // Requests wait on the first refresh after a restart only; later ones are left to the refresh loop.
 let firstRefresh: Promise< void >;
 function waitForFirstRefresh() {
@@ -686,7 +710,7 @@ async function isBranchHead( hash: CommitHash, onMissing: OnMissingCommit ) {
 		return false;
 	}
 
-	await refreshRemoteBranches();
+	await refreshOnDemand();
 	return state.branchHashes.has( hash );
 }
 

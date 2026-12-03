@@ -4,9 +4,10 @@ import expressSession from 'express-session';
 
 // internal
 import {
+	FULL_SHA_PATTERN,
 	getCommitHashForBranch,
 	isServableCommit,
-	refreshRemoteBranches,
+	refreshOnDemand,
 	CommitHash,
 	RunEnv,
 } from './api';
@@ -74,27 +75,33 @@ export function redirectHashFromQueryStringToSubdomain(
 	req: express.Request,
 	res: express.Response,
 	next: express.NextFunction,
-	retry: number = 2
+	retry: number = 1
 ) {
-	const isHashSpecified = req.query && ( req.query.hash || req.query.branch );
+	const { hash, branch, env } = req.query || {};
 
-	if ( ! isHashSpecified ) {
+	if ( ! hash && ! branch ) {
 		next();
 		return;
 	}
-
-	const commitHash = req.query.hash || getCommitHashForBranch( req.query.branch );
-	const environment = req.query.env;
 
 	const sendError = () => {
 		res.send( 'could not find a hash for that branch' );
 		res.end();
 	};
 
+	// Only full SHAs and configured envs are servable: skip the redirect for anything else.
+	if ( hash && ! FULL_SHA_PATTERN.test( String( hash ) ) ) {
+		next( new NotBranchHead( String( hash ) ) );
+		return;
+	}
+	const environment = config.envs.includes( String( env ) ) ? String( env ) : undefined;
+
+	const commitHash = hash || getCommitHashForBranch( branch );
+
 	if ( ! commitHash ) {
 		// could not find a hash for the branch... refresh the remotes and try again
 		if ( retry > 0 ) {
-			refreshRemoteBranches()
+			refreshOnDemand()
 				.then( () => {
 					redirectHashFromQueryStringToSubdomain( req, res, next, retry - 1 );
 				} )
@@ -102,6 +109,7 @@ export function redirectHashFromQueryStringToSubdomain(
 			return;
 		}
 		sendError();
+		return;
 	}
 
 	res.redirect( assembleSubdomainUrlForHash( req, commitHash, environment ) );
