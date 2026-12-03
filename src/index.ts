@@ -88,7 +88,7 @@ async function logDockerStartupDiagnostics() {
 // calypso proxy server.
 // checks branch names, decides to start a build or a container,
 // and also proxies request to currently active container
-const calypsoServer = express();
+export const calypsoServer = express();
 calypsoServer.use( session );
 
 // global node process junk - catched unhandled errors
@@ -298,29 +298,6 @@ calypsoServer.use(
 	}
 );
 
-const server = calypsoServer.listen( 3000, () =>
-	l.info(
-		`✅ dserve is listening on 3000 - node ${ process.version } - started at ${ startedServerAt.toLocaleTimeString( undefined, {
-			timeZoneName: 'long',
-			hour12: true,
-		} ) }`
-	)
-);
-
-const dockerodeVersion = require('dockerode/package.json').version;
-const modemVersion = require('docker-modem/package.json').version;
-l.info({ data: { dockerodeVersion, modemVersion }}, 'Dockerode library versions');
-logDockerStartupDiagnostics();
-
-server.on( 'error', err => {
-	console.log( 'err' );
-	l.error( err, 'Error serving request' );
-} );
-server.on( 'close', () => {
-	console.log( 'close' );
-	l.info( {}, 'Server shutting down' );
-} );
-
 function isBrowser( req: express.Request ): Boolean {
 	const ua = ( req.header( 'user-agent' ) || '' ).toLocaleLowerCase();
 
@@ -334,6 +311,29 @@ function isBrowser( req: express.Request ): Boolean {
 }
 
 if ( process.env.NODE_ENV !== 'test' ) {
+	const server = calypsoServer.listen( 3000, () =>
+		l.info(
+			`✅ dserve is listening on 3000 - node ${ process.version } - started at ${ startedServerAt.toLocaleTimeString( undefined, {
+				timeZoneName: 'long',
+				hour12: true,
+			} ) }`
+		)
+	);
+
+	const dockerodeVersion = require('dockerode/package.json').version;
+	const modemVersion = require('docker-modem/package.json').version;
+	l.info({ data: { dockerodeVersion, modemVersion }}, 'Dockerode library versions');
+	logDockerStartupDiagnostics();
+
+	server.on( 'error', err => {
+		console.log( 'err' );
+		l.error( err, 'Error serving request' );
+	} );
+	server.on( 'close', () => {
+		console.log( 'close' );
+		l.info( {}, 'Server shutting down' );
+	} );
+
 	const loop = ( f: Function, delay: number ) => {
 		const run = async () => {
 			try {

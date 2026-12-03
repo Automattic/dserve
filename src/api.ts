@@ -53,6 +53,8 @@ const COMMIT_TAG_PATTERN = /^(?<repo>.+):(?<tag>commit-(?<sha>[0-9a-f]{40}))$/;
 // Env var holding the commit an image was built from, set by wp-calypso's Dockerfile.
 const COMMIT_SHA_ENV = 'COMMIT_SHA';
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/;
+// Committer clock skew allowed; a later date would keep a head servable past the max commit age.
+const MAX_CLOCK_SKEW = ONE_HOUR;
 const CALYPSO_DIR = path.join( __dirname, '../repos', 'wp-calypso' );
 
 type ImageDetails = { commit?: CommitHash; createdAt: number };
@@ -705,7 +707,8 @@ export async function isServableCommit(
 		commitTimes.set( hash, await getCommitTime( CALYPSO_DIR, hash ) );
 	}
 
-	if ( Date.now() - commitTimes.get( hash ) > config.maxCommitAgeHours * ONE_HOUR ) {
+	const age = Date.now() - commitTimes.get( hash );
+	if ( age < -MAX_CLOCK_SKEW || age > config.maxCommitAgeHours * ONE_HOUR ) {
 		return false;
 	}
 
@@ -719,8 +722,10 @@ async function getImageDetails( imageId: string ): Promise< ImageDetails > {
 
 	const { Config, Created } = await docker.getImage( imageId ).inspect();
 	const commitEnv = ( Config.Env || [] ).find( env => env.startsWith( `${ COMMIT_SHA_ENV }=` ) );
+	const commit = commitEnv && commitEnv.slice( COMMIT_SHA_ENV.length + 1 );
 	const details = {
-		commit: commitEnv && commitEnv.slice( COMMIT_SHA_ENV.length + 1 ),
+		// git takes any ref (a branch, `HEAD`): only a full SHA names one commit.
+		commit: FULL_SHA_PATTERN.test( commit ) ? commit : undefined,
 		createdAt: Date.parse( Created ),
 	};
 	imageDetails.set( imageId, details );

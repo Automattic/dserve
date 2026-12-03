@@ -8,6 +8,11 @@ const STALE_HEAD = '3333333333333333333333333333333333333333';
 const UNKNOWN = '4444444444444444444444444444444444444444';
 const JUST_PUSHED = '5555555555555555555555555555555555555555';
 const HOURS_OVER_MAX_AGE = 25;
+const FUTURE_HEAD = 'cccccccccccccccccccccccccccccccccccccccc';
+const SKEWED_HEAD = 'dddddddddddddddddddddddddddddddddddddddd';
+// Negative: committed in the future.
+const HOURS_PAST_CLOCK_SKEW = -2;
+const HOURS_WITHIN_CLOCK_SKEW = -0.5;
 const OLD_TRUNK = '6666666666666666666666666666666666666666';
 const TRUNK_BASE = '7777777777777777777777777777777777777777';
 const NEWER_TRUNK_BASE = '8888888888888888888888888888888888888888';
@@ -56,6 +61,9 @@ describe( 'determineCommitHash', () => {
 		git.push( 'abandoned', STALE_HEAD, HOURS_OVER_MAX_AGE );
 		// Old code force-pushed with a fresh committer date.
 		git.push( 'force-pushed', ON_OLD_TRUNK, 1, OLD_TRUNK );
+		// A future committer date would keep a head servable past the max commit age.
+		git.push( 'future', FUTURE_HEAD, HOURS_PAST_CLOCK_SKEW );
+		git.push( 'skewed', SKEWED_HEAD, HOURS_WITHIN_CLOCK_SKEW );
 	} );
 
 	// The subdomain wins over the commit a previous request left in the session.
@@ -75,6 +83,7 @@ describe( 'determineCommitHash', () => {
 	test.each( [
 		[ 'superseded commit', SUPERSEDED, 0 ],
 		[ 'branch head older than the max commit age', STALE_HEAD, 0 ],
+		[ 'branch head committed in the future', FUTURE_HEAD, 0 ],
 		[ 'recent branch head missing trunk as of the max base age', ON_OLD_TRUNK, 0 ],
 		[ 'abbreviated branch head', HEAD.slice( 0, 7 ), 0 ],
 		[ 'unknown commit', UNKNOWN, 1 ],
@@ -89,6 +98,14 @@ describe( 'determineCommitHash', () => {
 		expect( error.message ).toBe( REFUSED );
 		expect( session.commitHash ).toBeUndefined();
 		expect( git.fetches - fetchesBefore ).toBe( expectedFetches );
+	} );
+
+	test( 'loads a head committed within the clock skew allowance', async () => {
+		const { determineCommitHash } = await loadModules();
+
+		const error = await request( determineCommitHash, `hash-${ SKEWED_HEAD }.calypso.live`, {} );
+
+		expect( error ).toBeUndefined();
 	} );
 
 	test( 'refuses a head once the trunk base moves past it', async () => {

@@ -54,6 +54,8 @@ export function mockGit(): FakeGit {
 	};
 	const trunkIndex = ( sha: string ) => git.trunk.findIndex( commit => commit.sha === sha );
 	let fetched = new Map< string, string >();
+	// Like git, takes a remote-tracking ref (`origin/<branch>`) for the commit it points to.
+	const resolve = ( ref: string ) => fetched.get( ref.replace( /^origin\//, '' ) ) || ref;
 
 	vi.doMock( '../src/git', () => ( {
 		ensureRepoCloned: vi.fn( async () => undefined ),
@@ -71,8 +73,9 @@ export function mockGit(): FakeGit {
 			}
 			return new Map( fetched );
 		} ),
-		hasCommit: vi.fn( async ( _repoDir: string, sha: string ) => git.clone.has( sha ) ),
-		getCommitTime: vi.fn( async ( _repoDir: string, sha: string ) => {
+		hasCommit: vi.fn( async ( _repoDir: string, ref: string ) => git.clone.has( resolve( ref ) ) ),
+		getCommitTime: vi.fn( async ( _repoDir: string, ref: string ) => {
+			const sha = resolve( ref );
 			if ( ! git.clone.has( sha ) ) {
 				throw new Error( `unknown commit ${ sha }` );
 			}
@@ -85,7 +88,8 @@ export function mockGit(): FakeGit {
 			const landed = git.trunk.filter( commit => commit.time <= time );
 			return landed.length ? landed[ landed.length - 1 ].sha : undefined;
 		} ),
-		isAncestor: vi.fn( async ( _repoDir: string, ancestor: string, sha: string ) => {
+		isAncestor: vi.fn( async ( _repoDir: string, ancestor: string, ref: string ) => {
+			const sha = resolve( ref );
 			if ( ! git.clone.has( sha ) || trunkIndex( ancestor ) < 0 ) {
 				throw new Error( `unknown commit ${ sha }` );
 			}

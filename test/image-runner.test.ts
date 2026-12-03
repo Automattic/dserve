@@ -151,6 +151,8 @@ describe( 'image-runner middleware', () => {
 			false,
 		],
 		[ 'no commit, built within the grace period', undefined, hoursAgo( 2 ), false ],
+		// git takes any ref: a branch name resolves to its head.
+		[ 'a branch name, built within the grace period', 'origin/feature', hoursAgo( 2 ), false ],
 		[
 			'a commit never fetched, built within the grace period',
 			UNFETCHED_SHA,
