@@ -48,11 +48,23 @@ import { increment } from './stats';
 import {
 	refreshLocalImages,
 	refreshRemoteBranches,
+	waitForGc,
 	refreshContainers,
 	cleanupExpiredContainers,
 	getDockerDiagnostics,
 } from './api';
-import { ContainerError, ImageError, ImageNotFound, InvalidImage, InvalidRegistry } from './error';
+import {
+	ContainerError,
+	ImageError,
+	ImageNotBranchHead,
+	ImageNotFound,
+	InvalidImage,
+	InvalidRegistry,
+	NotBranchHead,
+} from './error';
+
+// Refused commits and images never become servable again: they only age.
+const HTTP_GONE = 410;
 
 const startedServerAt = new Date();
 increment( 'server_start' );
@@ -76,7 +88,7 @@ async function logDockerStartupDiagnostics() {
 // calypso proxy server.
 // checks branch names, decides to start a build or a container,
 // and also proxies request to currently active container
-const calypsoServer = express();
+export const calypsoServer = express();
 calypsoServer.use( session );
 
 // global node process junk - catched unhandled errors
@@ -250,6 +262,18 @@ calypsoServer.use(
 			return;
 		}
 
+		if (err instanceof ImageNotBranchHead) {
+			l.warn( {err, url:req.originalUrl, image:err.imageName});
+			res.status(HTTP_GONE).send(err.message);
+			return;
+		}
+
+		if (err instanceof NotBranchHead) {
+			l.warn( {err, url:req.originalUrl, commitHash:err.commitHash});
+			res.status(HTTP_GONE).send(err.message);
+			return;
+		}
+
 		if (err instanceof InvalidRegistry) {
 			l.warn( {err, url:req.originalUrl, registry:err.registry});
 			res.status(403).send(err.message);
@@ -274,29 +298,6 @@ calypsoServer.use(
 	}
 );
 
-const server = calypsoServer.listen( 3000, () =>
-	l.info(
-		`✅ dserve is listening on 3000 - node ${ process.version } - started at ${ startedServerAt.toLocaleTimeString( undefined, {
-			timeZoneName: 'long',
-			hour12: true,
-		} ) }`
-	)
-);
-
-const dockerodeVersion = require('dockerode/package.json').version;
-const modemVersion = require('docker-modem/package.json').version;
-l.info({ data: { dockerodeVersion, modemVersion }}, 'Dockerode library versions');
-logDockerStartupDiagnostics();
-
-server.on( 'error', err => {
-	console.log( 'err' );
-	l.error( err, 'Error serving request' );
-} );
-server.on( 'close', () => {
-	console.log( 'close' );
-	l.info( {}, 'Server shutting down' );
-} );
-
 function isBrowser( req: express.Request ): Boolean {
 	const ua = ( req.header( 'user-agent' ) || '' ).toLocaleLowerCase();
 
@@ -310,6 +311,29 @@ function isBrowser( req: express.Request ): Boolean {
 }
 
 if ( process.env.NODE_ENV !== 'test' ) {
+	const server = calypsoServer.listen( 3000, () =>
+		l.info(
+			`✅ dserve is listening on 3000 - node ${ process.version } - started at ${ startedServerAt.toLocaleTimeString( undefined, {
+				timeZoneName: 'long',
+				hour12: true,
+			} ) }`
+		)
+	);
+
+	const dockerodeVersion = require('dockerode/package.json').version;
+	const modemVersion = require('docker-modem/package.json').version;
+	l.info({ data: { dockerodeVersion, modemVersion }}, 'Dockerode library versions');
+	logDockerStartupDiagnostics();
+
+	server.on( 'error', err => {
+		console.log( 'err' );
+		l.error( err, 'Error serving request' );
+	} );
+	server.on( 'close', () => {
+		console.log( 'close' );
+		l.info( {}, 'Server shutting down' );
+	} );
+
 	const loop = ( f: Function, delay: number ) => {
 		const run = async () => {
 			try {
@@ -326,7 +350,8 @@ if ( process.env.NODE_ENV !== 'test' ) {
 
 	loop( refreshLocalImages, 5 * ONE_SECOND );
 	loop( refreshContainers, 5 * ONE_SECOND );
-	loop( refreshRemoteBranches, ONE_MINUTE );
+	// gc runs after a refresh: waiting for it keeps gc time inside the interval.
+	loop( () => refreshRemoteBranches().then( waitForGc ), ONE_MINUTE );
 	// Wait a bit before starting the expired container cleanup.
 	// This gives us some time to accumulate accesses to existing containers across app restarts
 	setTimeout( () => loop( cleanupExpiredContainers, ONE_MINUTE ), TEN_MINUTES );

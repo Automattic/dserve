@@ -13,6 +13,7 @@ import {
 	reviveContainer,
 	createContainer,
 	getContainerName,
+	isServableImage,
 	isValidImage,
 	refreshLocalImages,
 	tagLocalCommitImage,
@@ -20,7 +21,7 @@ import {
 import { config } from './config';
 import { l } from './logger';
 import dockerParseImage from 'docker-parse-image';
-import {ImageNotFound, InvalidImage, InvalidRegistry} from './error';
+import {ImageNotBranchHead, ImageNotFound, InvalidImage, InvalidRegistry} from './error';
 
 const containerPattern = /^container-(?<container>[A-Za-z0-9_-]+)\./;
 
@@ -81,6 +82,10 @@ async function loadImage( req: express.Request, res: express.Response ) {
 		env: environment,
 	} );
 	if ( existingContainer ) {
+		if ( ! ( await isServableImage( existingContainer.ImageID ) ) ) {
+			throw new ImageNotBranchHead( imageName );
+		}
+
 		// Redirect to http://container-<name>.calypso.live
 		res.redirect( assembleSubdomainUrlForContainer( req, existingContainer ) );
 		return;
@@ -125,6 +130,10 @@ async function loadImage( req: express.Request, res: express.Response ) {
 		throw new InvalidImage(imageName)
 	}
 
+	if ( ! ( await isServableImage( image.Id ) ) ) {
+		throw new ImageNotBranchHead( imageName );
+	}
+
 	// The image is valid, create the container and redirect to http://container-<name>.calypso.live
 	const container = await createContainer( imageName, environment );
 	res.redirect( assembleSubdomainUrlForContainer( req, container ) );
@@ -154,11 +163,15 @@ async function startAndProxyRequestsToContainer( req: express.Request, res: expr
 		return;
 	}
 
+	if ( ! ( await isServableImage( container.ImageID ) ) ) {
+		throw new ImageNotBranchHead( container.Image );
+	}
+
 	if ( container.State !== 'running' ) {
 		container = await reviveContainer( container );
 	}
 
-	proxyRequestToContainer( req, res, container );
+	await proxyRequestToContainer( req, res, container );
 }
 
 /**
