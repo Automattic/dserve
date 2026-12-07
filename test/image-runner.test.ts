@@ -9,6 +9,9 @@ const COMMIT_IMAGE = `${ REPO }:commit-${ SHA }`;
 const BUILD_IMAGE = `${ REPO }:build-208013`;
 const VALID_LABELS = { 'com.a8c.target': 'calypso-live' };
 const REGISTRY_404 = '(HTTP code 404) unexpected - manifest unknown';
+const DEFAULT_ENV = 'calypso';
+const OTHER_ENV = 'jetpack';
+const UNKNOWN_ENV = 'unknown-env';
 const IMAGE_REFUSED =
 	'Only images built from the latest commit of a branch, committed in the last 24 hours and including trunk as of 24 hours ago, can be loaded.';
 const SUPERSEDED_SHA = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
@@ -77,10 +80,10 @@ describe( 'image-runner middleware', () => {
 	}
 
 	// Runs the middleware, resolving once it redirects or hands an error to next().
-	function request( middleware: Function, image: string, host = 'calypso.live' ) {
+	function request( middleware: Function, image: string, host = 'calypso.live', env?: string ) {
 		return new Promise< { redirect?: string; error?: any } >( resolve => {
 			const req = {
-				query: image ? { image } : {},
+				query: image ? { image, env } : {},
 				headers: { host },
 				secure: true,
 				path: '/',
@@ -179,6 +182,48 @@ describe( 'image-runner middleware', () => {
 		}
 		expect( result.error ).toBeInstanceOf( ImageNotBranchHead );
 		expect( result.error.message ).toBe( IMAGE_REFUSED );
+		expect( createContainer ).not.toHaveBeenCalled();
+	} );
+
+	test.each( [
+		[ 'an unknown env', UNKNOWN_ENV, DEFAULT_ENV ],
+		[ 'a configured env', OTHER_ENV, OTHER_ENV ],
+	] )( 'creates the container for %s in the env it resolves to', async ( _case, env, expected ) => {
+		localImages = [
+			{
+				Id: 'sha256:build',
+				RepoTags: [ BUILD_IMAGE ],
+				Labels: VALID_LABELS,
+				Created: 100,
+				sha: SHA,
+			},
+		];
+		const { middleware } = await loadModules();
+
+		const result = await request( middleware, BUILD_IMAGE, 'calypso.live', env );
+
+		expect( result ).toEqual( { redirect: 'https://container-happy-turing.calypso.live/' } );
+		expect( createContainer.mock.calls[ 0 ][ 0 ] ).toMatchObject( {
+			Labels: { calypsoEnvironment: expected },
+		} );
+	} );
+
+	test( 'redirects an unknown env to the existing default-env container', async () => {
+		localImages = [
+			{
+				Id: 'sha256:build',
+				RepoTags: [ BUILD_IMAGE ],
+				Labels: VALID_LABELS,
+				Created: 100,
+				sha: SHA,
+			},
+		];
+		containers = [ { ...NEW_CONTAINER, Image: BUILD_IMAGE, ImageID: 'sha256:build' } ];
+		const { middleware } = await loadModules();
+
+		const result = await request( middleware, BUILD_IMAGE, 'calypso.live', UNKNOWN_ENV );
+
+		expect( result ).toEqual( { redirect: 'https://container-happy-turing.calypso.live/' } );
 		expect( createContainer ).not.toHaveBeenCalled();
 	} );
 
