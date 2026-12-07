@@ -208,6 +208,25 @@ describe( 'image-runner middleware', () => {
 		} );
 	} );
 
+	test( 'redirects an unknown env to the existing default-env container', async () => {
+		localImages = [
+			{
+				Id: 'sha256:build',
+				RepoTags: [ BUILD_IMAGE ],
+				Labels: VALID_LABELS,
+				Created: 100,
+				sha: SHA,
+			},
+		];
+		containers = [ { ...NEW_CONTAINER, Image: BUILD_IMAGE, ImageID: 'sha256:build' } ];
+		const { middleware } = await loadModules();
+
+		const result = await request( middleware, BUILD_IMAGE, 'calypso.live', UNKNOWN_ENV );
+
+		expect( result ).toEqual( { redirect: 'https://container-happy-turing.calypso.live/' } );
+		expect( createContainer ).not.toHaveBeenCalled();
+	} );
+
 	// Only the hash route can carry a head pushed since the last fetch.
 	test( 'refuses an image built before the grace period from a commit never fetched without fetching', async () => {
 		localImages = [
