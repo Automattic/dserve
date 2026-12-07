@@ -69,7 +69,10 @@ async function loadImage( req: express.Request, res: express.Response ) {
 	res.header( 'Cache-control', 'no-cache' );
 
 	const imageName = req.query.image;
-	const environment = req.query.env || config.envs[ 0 ];
+	// Each env runs its own container: other values would pile up containers, using disk.
+	const environment = config.envs.includes( String( req.query.env ) )
+		? String( req.query.env )
+		: config.envs[ 0 ];
 
 	const { registry } = dockerParseImage( imageName );
 	if ( ! config.allowedDockerRepositories.includes( registry ) ) {
