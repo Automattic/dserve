@@ -35,6 +35,7 @@
 	"resolutions": {
 		"@protobufjs/utf8": "1.1.1",
 		"bunyan/mv/mkdirp": "0.5.6",
+		"bunyan/mv/rimraf/glob": "14.0.9",
 		"debug": "4.3.1",
 		"minimist": "1.2.8",
 		"protobufjs": "7.6.6"
