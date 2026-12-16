@@ -38,7 +38,7 @@ describe( 'isContainerReadyToServe', () => {
 		} ) );
 	} );
 
-	test( 'when the health gate is enabled, delegates to isContainerHealthy (false if not yet healthy)', async () => {
+	test( 'returns false for an unhealthy running container with the gate enabled', async () => {
 		mockHealthGate( true );
 
 		const { isContainerReadyToServe, state } = await import( '../src/api' );
@@ -59,6 +59,22 @@ describe( 'isContainerReadyToServe', () => {
 		markContainerHealthy( runningContainer.Id );
 
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( true );
+	} );
+
+	test( 'keeps readiness separate for containers sharing a commit', async () => {
+		mockHealthGate( true );
+		const { isContainerReadyToServe, markContainerHealthy, state } = await import( '../src/api' );
+		const other = {
+			...runningContainer,
+			Id: 'other-container-id',
+			Labels: { calypsoEnvironment: 'jetpack' },
+		};
+		state.containers.set( runningContainer.Id, runningContainer );
+		state.containers.set( other.Id, other );
+		markContainerHealthy( runningContainer.Id );
+
+		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( true );
+		expect( isContainerReadyToServe( 'feedface', 'jetpack' ) ).toBe( false );
 	} );
 
 	test( 'when the health gate is disabled, returns true for any running container regardless of healthy state', async () => {

@@ -35,14 +35,12 @@ export type PollOptions = {
 	ceilingMs: number;
 	probeTimeoutMs: number;
 	shouldAbort?: () => boolean;
-	now?: () => number;
 };
 
 export type PollOutcome = 'healthy' | 'ceiling-exceeded' | 'aborted';
 
 export async function pollUntilHealthy( options: PollOptions ): Promise< PollOutcome > {
-	const now = options.now || ( () => Date.now() );
-	const startedAt = now();
+	const startedAt = Date.now();
 
 	const sleep = ( ms: number ) =>
 		new Promise< void >( resolve => {
@@ -64,7 +62,7 @@ export async function pollUntilHealthy( options: PollOptions ): Promise< PollOut
 			return 'healthy';
 		}
 
-		if ( now() - startedAt >= options.ceilingMs ) {
+		if ( Date.now() - startedAt >= options.ceilingMs ) {
 			return 'ceiling-exceeded';
 		}
 

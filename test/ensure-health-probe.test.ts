@@ -50,7 +50,13 @@ describe( 'ensureHealthProbeFor', () => {
 		ensureHealthProbeFor( container );
 
 		expect( pollUntilHealthy ).toHaveBeenCalledTimes( 1 );
-		expect( pollUntilHealthy.mock.calls[ 0 ][ 0 ].port ).toBe( 12345 );
+		expect( pollUntilHealthy.mock.calls[ 0 ][ 0 ] ).toMatchObject( {
+			port: 12345,
+			healthPath: '/health',
+			intervalMs: 500,
+			ceilingMs: 30000,
+			probeTimeoutMs: 1000,
+		} );
 		expect( state.probingContainers.has( 'cid-1' ) ).toBe( true );
 		expect( increment ).toHaveBeenCalledWith( 'health.probe.started' );
 	} );

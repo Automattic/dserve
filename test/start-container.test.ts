@@ -83,68 +83,21 @@ describe( 'startContainer', () => {
 		}
 	} );
 
-	test( 'starts health polling for the freshly started container', async () => {
-		const realSetTimeout = global.setTimeout;
+	test( 'returns the newly started environment when the commit is already running elsewhere', async () => {
+		vi.useFakeTimers();
 		try {
-			( global as any ).setTimeout = ( fn: Function ) => {
-				fn();
-				return 0;
-			};
-
+			const [ other ] = await listContainers();
+			const requested = { ...other, Id: 'jetpack-id', Labels: { calypsoEnvironment: 'jetpack' } };
+			listContainers.mockResolvedValue( [ other, requested ] );
 			const { startContainer } = await import( '../src/api' );
 
-			await startContainer( 'feedface', 'calypso' );
+			const starting = startContainer( 'feedface', 'jetpack' );
+			await vi.runAllTimersAsync();
 
-			expect( pollUntilHealthy ).toHaveBeenCalledTimes( 1 );
-			const call = pollUntilHealthy.mock.calls[ 0 ][ 0 ];
-			expect( call.port ).toBe( 12345 );
-			expect( call.healthPath ).toBe( '/health' );
-			expect( call.intervalMs ).toBe( 500 );
-			expect( call.ceilingMs ).toBe( 30000 );
+			expect( await starting ).toEqual( requested );
+			expect( listContainers ).toHaveBeenCalledWith( { all: true } );
 		} finally {
-			global.setTimeout = realSetTimeout;
-		}
-	} );
-
-	test( 'marks the container healthy when pollUntilHealthy resolves to healthy', async () => {
-		const realSetTimeout = global.setTimeout;
-		try {
-			( global as any ).setTimeout = ( fn: Function ) => {
-				fn();
-				return 0;
-			};
-
-			pollUntilHealthy.mockResolvedValueOnce( 'healthy' );
-			const { startContainer, state } = await import( '../src/api' );
-
-			await startContainer( 'feedface', 'calypso' );
-
-			// Let the fire-and-forget promise settle.
-			await new Promise( resolve => setImmediate( resolve ) );
-
-			expect( state.healthyContainers.has( 'container-id' ) ).toBe( true );
-		} finally {
-			global.setTimeout = realSetTimeout;
-		}
-	} );
-
-	test( 'fails open and marks healthy on ceiling-exceeded', async () => {
-		const realSetTimeout = global.setTimeout;
-		try {
-			( global as any ).setTimeout = ( fn: Function ) => {
-				fn();
-				return 0;
-			};
-
-			pollUntilHealthy.mockResolvedValueOnce( 'ceiling-exceeded' );
-			const { startContainer, state } = await import( '../src/api' );
-
-			await startContainer( 'feedface', 'calypso' );
-			await new Promise( resolve => setImmediate( resolve ) );
-
-			expect( state.healthyContainers.has( 'container-id' ) ).toBe( true );
-		} finally {
-			global.setTimeout = realSetTimeout;
+			vi.useRealTimers();
 		}
 	} );
 } );

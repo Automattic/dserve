@@ -1,5 +1,6 @@
 import Dockerode from 'dockerode';
 import { DockerRepository, RunEnv } from './api';
+import { ONE_SECOND } from './constants';
 
 type Readonly< T > = { readonly [ P in keyof T ]: T[ P ] };
 type AppConfig = Readonly< {
@@ -20,6 +21,7 @@ type BuildConfig = Readonly< {
 	tagPrefix: string;
 	healthPath: string;
 	healthProbeIntervalMs: number;
+	healthProbeTimeoutMs: number;
 	healthProbeCeilingMs: number;
 	healthGateEnabled: boolean;
 } >;
@@ -42,10 +44,8 @@ export const config: AppConfig = {
 		tagPrefix: 'dserve-wpcalypso',
 		healthPath: '/health',
 		healthProbeIntervalMs: 500,
+		healthProbeTimeoutMs: ONE_SECOND,
 		healthProbeCeilingMs: 30000,
-		// Kill switch for the container-readiness gate. Set the env var
-		// DSERVE_HEALTH_GATE_ENABLED=false to fall back to pre-QAO-358 behavior
-		// (proxy to any running container). Requires a dserve restart to take effect.
 		healthGateEnabled: process.env.DSERVE_HEALTH_GATE_ENABLED !== 'false',
 	},
 

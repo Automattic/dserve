@@ -400,7 +400,7 @@ function firePollLoop( container: ContainerInfo, port: number ): Promise< void >
 		healthPath: config.build.healthPath,
 		intervalMs: config.build.healthProbeIntervalMs,
 		ceilingMs: config.build.healthProbeCeilingMs,
-		probeTimeoutMs: 1000,
+		probeTimeoutMs: config.build.healthProbeTimeoutMs,
 		shouldAbort: () => state.containers.get( containerId )?.State !== 'running',
 	} )
 		.then(
@@ -527,18 +527,12 @@ export async function startContainer( commitHash: CommitHash, env: RunEnv ) {
 			}, 5000 );
 		} );
 		return dockerPromise.then(
-			( { success, freePort } ) => {
+			( { freePort } ) => {
 				l.info(
 					{ image, freePort, commitHash },
 					`Successfully started container for ${ image } on ${ freePort }`
 				);
-				return refreshContainers().then( () => {
-					const container = getRunningContainerForHash( commitHash, env );
-					if ( container ) {
-						ensureHealthProbeFor( container );
-					}
-					return container;
-				} );
+				return refreshContainers().then( () => getRunningContainerForHash( commitHash, env ) );
 			},
 			( { error, freePort } ) => {
 				l.error(
@@ -593,18 +587,6 @@ export function markContainerHealthy( containerId: string ): void {
 	state.healthyContainers.add( containerId );
 }
 
-export function forgetContainerHealth( containerId: string ): void {
-	state.healthyContainers.delete( containerId );
-}
-
-export function isContainerHealthy( hash: CommitHash, env?: RunEnv ): boolean {
-	const container = getRunningContainerForHash( hash, env );
-	if ( ! container ) {
-		return false;
-	}
-	return state.healthyContainers.has( container.Id );
-}
-
 export function isReadyContainer( container: ContainerInfo ): boolean {
 	return ! config.build.healthGateEnabled || state.healthyContainers.has( container.Id );
 }
@@ -630,8 +612,7 @@ export function ensureHealthProbesForRunningContainers(): Promise< void > {
 		}
 		promises.push( ensureHealthProbeFor( container ) );
 	}
-	// allSettled (not all) so a future change that breaks the "probe promise
-	// never rejects" invariant doesn't orphan sibling probes via fail-fast.
+	// allSettled prevents rejection: refreshContainers neither awaits nor catches this.
 	return Promise.allSettled( promises ).then( (): void => undefined );
 }
 

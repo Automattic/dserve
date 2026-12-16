@@ -123,6 +123,7 @@ Note that any time you see `branch=${branchName}` you can subsitute `hash=${sha}
 - List of local Docker images: https://calypso.live/localimages
 - Delete a build directory: add reset=1 as a query param like so https://calypso.live?branch=${branchName}&reset=1
 - Build Status: https://calypso.live/status?branch=${branchName}
+- Health gate: Containers must answer `GET /health` with HTTP 200. `/status` reports `Starting` while waiting. After 30s, dserve proxies anyway and logs the WARN `Container /health did not return 200 before ceiling; failing open` in `/log`. To bypass the gate, set `DSERVE_HEALTH_GATE_ENABLED=false` in the launch environment and restart dserve. With `yarn serve:forever`, restart the daemon, not just its child: the daemon passes its own environment to `build/index.js`.
 
 **e2e test locally**
 
