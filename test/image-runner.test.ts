@@ -283,6 +283,16 @@ describe( 'image-runner middleware', () => {
 		expect( ( await requestContainer( middleware, '*/*' ) ).body ).toBe( 'proxied' );
 	} );
 
+	test( 'records an access time for a not-ready container', async () => {
+		setupRunningImage();
+		const { api, middleware } = await loadModules();
+
+		const response = await requestContainer( middleware, '*/*' );
+
+		expect( response.status ).toBe( 503 );
+		expect( api.getContainerAccessTime( 'happy_turing' ) ).toBeDefined();
+	} );
+
 	test( 'does not probe an unlabeled container even with the local image prefix', async () => {
 		containers = [ { ...RUNNING_CONTAINER, Image: `dserve-wpcalypso:${ SHA }`, Labels: {} } ];
 

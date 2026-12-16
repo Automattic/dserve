@@ -11,6 +11,7 @@ import {
 	ContainerName,
 	proxyRequestToContainer,
 	reviveContainer,
+	touchContainer,
 	createContainer,
 	getContainerName,
 	isServableImage,
@@ -175,6 +176,8 @@ async function startAndProxyRequestsToContainer( req: express.Request, res: expr
 	if ( container.State !== 'running' ) {
 		container = await reviveContainer( container );
 	}
+
+	touchContainer( getContainerName( container ) );
 
 	if ( ! isReadyContainer( container ) ) {
 		respondNotReady( req, res );
