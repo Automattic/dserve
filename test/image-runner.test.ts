@@ -23,6 +23,11 @@ const OLD_TRUNK = '6666666666666666666666666666666666666666';
 const TRUNK_BASE = '7777777777777777777777777777777777777777';
 const UNFETCHED_SHA = 'abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd';
 const HOURS_OVER_MAX_AGE = 25;
+const HTTP_OK = 200;
+const HTTP_SERVICE_UNAVAILABLE = 503;
+const CHROME_ACCEPT =
+	'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7';
+const NOT_READY_RETRY_SECONDS = '2';
 const ONE_HOUR_IN_SECONDS = 60 * 60;
 const hoursAgo = ( hours: number ) => Math.floor( Date.now() / 1000 ) - hours * ONE_HOUR_IN_SECONDS;
 const NEW_CONTAINER = {
@@ -116,7 +121,7 @@ describe( 'image-runner middleware', () => {
 		} );
 	}
 
-	async function requestContainer( middleware: express.RequestHandler, accept: string, path = '/' ) {
+	async function requestContainer( middleware: express.RequestHandler, accept: string | null, path = '/' ) {
 		const hostname = '127.0.0.1';
 		const server = express().use( middleware ).listen( 0, hostname );
 		try {
@@ -124,7 +129,7 @@ describe( 'image-runner middleware', () => {
 				server.once( 'listening', resolve ).once( 'error', reject );
 			} );
 			const { port } = server.address() as AddressInfo;
-			const headers = { host: CONTAINER_HOST, accept };
+			const headers = accept === null ? { host: CONTAINER_HOST } : { host: CONTAINER_HOST, accept };
 			return await new Promise< { status: number; headers: IncomingHttpHeaders; body: string } >(
 				( resolve, reject ) => {
 					httpGet( { hostname, port, path, headers, signal: AbortSignal.timeout( 1000 ) }, res => {
@@ -214,9 +219,9 @@ describe( 'image-runner middleware', () => {
 		setupRunningImage();
 		const { middleware } = await loadModules();
 
-		const response = await requestContainer( middleware, 'text/html', '/?keep=1' );
+		const response = await requestContainer( middleware, CHROME_ACCEPT, '/?keep=1' );
 
-		expect( response.status ).toBe( 200 );
+		expect( response.status ).toBe( HTTP_OK );
 		expect( response.body ).toContain( 'Starting container' );
 		expect( response.headers[ 'content-type' ] ).toMatch( /^text\/html/ );
 		expect( response.headers.refresh ).toBeUndefined();
@@ -233,6 +238,18 @@ describe( 'image-runner middleware', () => {
 		expect( response.status ).toBe( 503 );
 		expect( response.headers[ 'retry-after' ] ).toBe( '2' );
 		expect( response.headers[ 'content-type' ] ).toMatch( /^text\/plain/ );
+		expect( response.body ).toBe( 'Container not ready' );
+		expect( proxy ).not.toHaveBeenCalled();
+	} );
+
+	test( 'returns 503 with Retry-After to a request without Accept', async () => {
+		setupRunningImage();
+		const { middleware } = await loadModules();
+
+		const response = await requestContainer( middleware, null );
+
+		expect( response.status ).toBe( HTTP_SERVICE_UNAVAILABLE );
+		expect( response.headers[ 'retry-after' ] ).toBe( NOT_READY_RETRY_SECONDS );
 		expect( response.body ).toBe( 'Container not ready' );
 		expect( proxy ).not.toHaveBeenCalled();
 	} );
@@ -310,6 +327,32 @@ describe( 'image-runner middleware', () => {
 		fetchImpl.mockResolvedValue( { status: 200 } );
 		await vi.advanceTimersByTimeAsync( 1000 );
 		expect( ( await requestContainer( middleware, '*/*' ) ).body ).toBe( 'proxied' );
+	} );
+
+	test( 'stops the retired probe loop at its next check after a revive', async () => {
+		vi.useFakeTimers();
+		setupRunningImage();
+		fetchImpl.mockReset().mockResolvedValue( { status: 503 } );
+		const { api, middleware } = await loadModules();
+		const { l } = await import( '../src/logger' );
+		await vi.advanceTimersByTimeAsync( 1000 );
+
+		containers = [ { ...RUNNING_CONTAINER, State: 'exited' } ];
+		await api.refreshContainers();
+		await vi.advanceTimersByTimeAsync( 100 );
+
+		await requestContainer( middleware, '*/*' );
+		fetchImpl.mockClear();
+		await vi.advanceTimersByTimeAsync( 5000 );
+
+		expect( fetchImpl ).toHaveBeenCalledTimes( 10 );
+		expect(
+			increment.mock.calls.filter( ( [ metric ] ) => metric === 'health.probe.aborted' )
+		).toHaveLength( 1 );
+		expect( l.info ).toHaveBeenCalledWith(
+			expect.anything(),
+			'Health probe aborted (container revived)'
+		);
 	} );
 
 	test( 'does not mark healthy when the old probe ceiling passes during start', async () => {

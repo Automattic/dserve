@@ -58,4 +58,15 @@ describe( 'decideRouteAction', () => {
 			decideRouteAction( { ...baseFacts, shouldReset: true } )
 		).toEqual( { kind: 'reset' } );
 	} );
+
+	test( 'honors reset intent over not-ready when running and unhealthy', () => {
+		expect(
+			decideRouteAction( {
+				...baseFacts,
+				isRunning: true,
+				isHealthy: false,
+				shouldReset: true,
+			} )
+		).toEqual( { kind: 'reset' } );
+	} );
 } );

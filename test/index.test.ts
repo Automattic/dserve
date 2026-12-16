@@ -8,8 +8,13 @@ import { mockGit } from './fake-git';
 const HEAD = '1111111111111111111111111111111111111111';
 const SUPERSEDED = '2222222222222222222222222222222222222222';
 const TRUNK_BASE = '7777777777777777777777777777777777777777';
+const HTTP_OK = 200;
 const HTTP_GONE = 410;
+const HTTP_SERVICE_UNAVAILABLE = 503;
+const NOT_READY_RETRY_SECONDS = '2';
 const TRUNK_BASE_HOURS_AGO = 30;
+const CHROME_ACCEPT =
+	'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7';
 
 describe( 'calypso server', () => {
 	let server: Server;
@@ -31,12 +36,12 @@ describe( 'calypso server', () => {
 		Mounts: [],
 	};
 
-	function get( path: string, commitHash = HEAD, accept = '*/*', env?: string ) {
+	function get( path: string, commitHash = HEAD, accept: string | null = '*/*', env?: string ) {
 		return new Promise< { status: number; headers: IncomingHttpHeaders; body: string } >(
 			( resolve, reject ) => {
 				const { port } = server.address() as AddressInfo;
 				const host = env ? `${ env }-hash-${ commitHash }.calypso.live` : `hash-${ commitHash }.calypso.live`;
-				const headers = { host, accept };
+				const headers = accept === null ? { host } : { host, accept };
 				const request = httpRequest( { port, path, headers }, res => {
 					let body = '';
 					res.setEncoding( 'utf8' );
@@ -102,9 +107,9 @@ describe( 'calypso server', () => {
 	test( 'loads HTML without a Refresh header that drops the query', async () => {
 		api.state.containers.set( container.Id, container );
 
-		const response = await get( '/foo?bar=baz', HEAD, 'text/html' );
+		const response = await get( '/foo?bar=baz', HEAD, CHROME_ACCEPT );
 
-		expect( response.status ).toBe( 200 );
+		expect( response.status ).toBe( HTTP_OK );
 		expect( response.body ).toContain( 'Starting container' );
 		expect( response.body ).toContain( 'window.location.reload()' );
 		expect( response.headers.refresh ).toBeUndefined();
@@ -120,6 +125,17 @@ describe( 'calypso server', () => {
 		expect( response.headers[ 'retry-after' ] ).toBe( '2' );
 		expect( response.body ).toBe( 'Container not ready' );
 		expect( api.getContainerAccessTime( 'running_container' ) ).toBeDefined();
+		expect( proxy ).not.toHaveBeenCalled();
+	} );
+
+	test( 'returns 503 with Retry-After to a request without Accept while starting', async () => {
+		api.state.containers.set( container.Id, container );
+
+		const response = await get( '/', HEAD, null );
+
+		expect( response.status ).toBe( HTTP_SERVICE_UNAVAILABLE );
+		expect( response.headers[ 'retry-after' ] ).toBe( NOT_READY_RETRY_SECONDS );
+		expect( response.body ).toBe( 'Container not ready' );
 		expect( proxy ).not.toHaveBeenCalled();
 	} );
 
@@ -160,8 +176,9 @@ describe( 'calypso server', () => {
 	test( 'does not report Starting for another env\'s container', async () => {
 		api.state.containers.set( container.Id, container );
 		api.markContainerHealthy( container.Id );
+		api.state.localImages = new Map( [ [ container.Image, {} as any ] ] );
 
-		expect( ( await get( '/status', HEAD, '*/*', 'jetpack' ) ).body ).toBe( 'NotBuilt' );
+		expect( ( await get( '/status', HEAD, '*/*', 'jetpack' ) ).body ).toBe( 'NeedsPriming' );
 	} );
 
 	test( 'does not treat another env\'s container as running for this env', async () => {
