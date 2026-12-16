@@ -154,4 +154,11 @@ describe( 'calypso server', () => {
 		expect( ( await get( '/' ) ).body ).toBe( 'proxied' );
 		expect( ( await get( '/', HEAD, '*/*', 'jetpack' ) ).body ).toBe( 'Container not ready' );
 	} );
+
+	test( 'does not report Starting for another env\'s container', async () => {
+		api.state.containers.set( container.Id, container );
+		api.markContainerHealthy( container.Id );
+
+		expect( ( await get( '/status', HEAD, '*/*', 'jetpack' ) ).body ).toBe( 'NotBuilt' );
+	} );
 } );
