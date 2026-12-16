@@ -1148,6 +1148,7 @@ export async function createContainer( imageName: ImageName, env: RunEnv ) {
 export async function reviveContainer( containerInfo: ContainerInfo ) {
 	const containerName = getContainerName( containerInfo );
 	const container = docker.getContainer( containerInfo.Id );
+	state.healthyContainers.delete( containerInfo.Id );
 
 	// Try to start the container. Due concurrent requests the container
 	// maybe alredy be starting at this point anyway.

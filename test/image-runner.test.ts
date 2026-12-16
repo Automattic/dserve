@@ -259,6 +259,30 @@ describe( 'image-runner middleware', () => {
 		expect( fetchImpl ).toHaveBeenCalledOnce();
 	} );
 
+	test( 'probes a revived container before proxying it', async () => {
+		setupRunningImage();
+		fetchImpl.mockResolvedValue( { status: 200 } );
+		const { api, middleware } = await loadModules();
+		await vi.waitFor( () => expect( api.state.healthyContainers.has( RUNNING_CONTAINER.Id ) ).toBe( true ) );
+		containers = [ { ...RUNNING_CONTAINER, State: 'exited' } ];
+		await api.refreshContainers();
+		let resolveProbe: ( value: { status: number } ) => void = () => {};
+		fetchImpl
+			.mockReset()
+			.mockImplementation( () => new Promise( resolve => { resolveProbe = resolve; } ) );
+
+		const response = await requestContainer( middleware, '*/*' );
+
+		expect( response.status ).toBe( 503 );
+		expect( response.body ).toBe( 'Container not ready' );
+		expect( proxy ).not.toHaveBeenCalled();
+		expect( fetchImpl ).toHaveBeenCalledOnce();
+
+		resolveProbe( { status: 200 } );
+		await vi.waitFor( () => expect( api.state.healthyContainers.has( RUNNING_CONTAINER.Id ) ).toBe( true ) );
+		expect( ( await requestContainer( middleware, '*/*' ) ).body ).toBe( 'proxied' );
+	} );
+
 	test( 'does not probe an unlabeled container even with the local image prefix', async () => {
 		containers = [ { ...RUNNING_CONTAINER, Image: `dserve-wpcalypso:${ SHA }`, Labels: {} } ];
 
