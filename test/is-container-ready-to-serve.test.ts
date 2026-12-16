@@ -1,19 +1,12 @@
-jest.mock( 'hot-shots', () => ( {
-	StatsD: jest.fn( () => ( {
-		increment: jest.fn(),
-		decrement: jest.fn(),
-		gauge: jest.fn(),
-		timing: jest.fn(),
-	} ) ),
-} ) );
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-jest.mock( '../src/health', () => ( {
-	pollUntilHealthy: jest.fn().mockResolvedValue( 'healthy' ),
-	probeContainerHealth: jest.fn(),
+vi.mock( '../src/health', () => ( {
+	pollUntilHealthy: vi.fn().mockResolvedValue( 'healthy' ),
+	probeContainerHealth: vi.fn(),
 } ) );
 
 describe( 'isContainerReadyToServe', () => {
-	const runningContainer = {
+	const runningContainer: any = {
 		Id: 'container-id',
 		Image: 'dserve-wpcalypso:feedface',
 		State: 'running',
@@ -21,34 +14,34 @@ describe( 'isContainerReadyToServe', () => {
 		Labels: { calypsoEnvironment: 'calypso' },
 	};
 
-	beforeEach( () => {
-		jest.resetModules();
-
-		jest.doMock( '../src/logger', () => ( {
-			l: {
-				info: jest.fn(),
-				warn: jest.fn(),
-				error: jest.fn(),
-			},
-		} ) );
-	} );
-
-	test( 'when the health gate is enabled, delegates to isContainerHealthy (false if not yet healthy)', () => {
-		jest.doMock( '../src/config', () => {
-			const actual = jest.requireActual( '../src/config' );
+	const mockHealthGate = ( healthGateEnabled: boolean ) =>
+		vi.doMock( '../src/config', async importOriginal => {
+			const actual = await importOriginal< typeof import( '../src/config' ) >();
 			return {
 				...actual,
 				config: {
 					...actual.config,
-					build: {
-						...actual.config.build,
-						healthGateEnabled: true,
-					},
+					build: { ...actual.config.build, healthGateEnabled },
 				},
 			};
 		} );
 
-		const { isContainerReadyToServe, state } = require( '../src/api' );
+	beforeEach( () => {
+		vi.resetModules();
+
+		vi.doMock( '../src/logger', () => ( {
+			l: {
+				info: vi.fn(),
+				warn: vi.fn(),
+				error: vi.fn(),
+			},
+		} ) );
+	} );
+
+	test( 'when the health gate is enabled, delegates to isContainerHealthy (false if not yet healthy)', async () => {
+		mockHealthGate( true );
+
+		const { isContainerReadyToServe, state } = await import( '../src/api' );
 		state.containers = new Map( [ [ runningContainer.Id, runningContainer ] ] );
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
@@ -56,22 +49,10 @@ describe( 'isContainerReadyToServe', () => {
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( false );
 	} );
 
-	test( 'when the health gate is enabled, returns true once the container is marked healthy', () => {
-		jest.doMock( '../src/config', () => {
-			const actual = jest.requireActual( '../src/config' );
-			return {
-				...actual,
-				config: {
-					...actual.config,
-					build: {
-						...actual.config.build,
-						healthGateEnabled: true,
-					},
-				},
-			};
-		} );
+	test( 'when the health gate is enabled, returns true once the container is marked healthy', async () => {
+		mockHealthGate( true );
 
-		const { isContainerReadyToServe, markContainerHealthy, state } = require( '../src/api' );
+		const { isContainerReadyToServe, markContainerHealthy, state } = await import( '../src/api' );
 		state.containers = new Map( [ [ runningContainer.Id, runningContainer ] ] );
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
@@ -80,22 +61,10 @@ describe( 'isContainerReadyToServe', () => {
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( true );
 	} );
 
-	test( 'when the health gate is disabled, returns true for any running container regardless of healthy state', () => {
-		jest.doMock( '../src/config', () => {
-			const actual = jest.requireActual( '../src/config' );
-			return {
-				...actual,
-				config: {
-					...actual.config,
-					build: {
-						...actual.config.build,
-						healthGateEnabled: false,
-					},
-				},
-			};
-		} );
+	test( 'when the health gate is disabled, returns true for any running container regardless of healthy state', async () => {
+		mockHealthGate( false );
 
-		const { isContainerReadyToServe, state } = require( '../src/api' );
+		const { isContainerReadyToServe, state } = await import( '../src/api' );
 		state.containers = new Map( [ [ runningContainer.Id, runningContainer ] ] );
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
@@ -103,22 +72,10 @@ describe( 'isContainerReadyToServe', () => {
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( true );
 	} );
 
-	test( 'when the health gate is disabled, still returns false when the container is not running', () => {
-		jest.doMock( '../src/config', () => {
-			const actual = jest.requireActual( '../src/config' );
-			return {
-				...actual,
-				config: {
-					...actual.config,
-					build: {
-						...actual.config.build,
-						healthGateEnabled: false,
-					},
-				},
-			};
-		} );
+	test( 'when the health gate is disabled, still returns false when the container is not running', async () => {
+		mockHealthGate( false );
 
-		const { isContainerReadyToServe, state } = require( '../src/api' );
+		const { isContainerReadyToServe, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();

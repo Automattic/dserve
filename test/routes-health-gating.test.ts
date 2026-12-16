@@ -1,3 +1,5 @@
+import { describe, expect, test } from 'vitest';
+
 import { decideRouteAction } from '../src/route-actions';
 
 describe( 'decideRouteAction', () => {

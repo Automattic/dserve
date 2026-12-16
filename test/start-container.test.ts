@@ -44,9 +44,9 @@ describe( 'startContainer', () => {
 			gauge: vi.fn(),
 			timing: vi.fn(),
 		} ) );
-		jest.doMock( '../src/health', () => ( {
+		vi.doMock( '../src/health', () => ( {
 			pollUntilHealthy: pollUntilHealthy.mockResolvedValue( 'healthy' ),
-			probeContainerHealth: jest.fn(),
+			probeContainerHealth: vi.fn(),
 		} ) );
 	} );
 
@@ -91,7 +91,7 @@ describe( 'startContainer', () => {
 				return 0;
 			};
 
-			const { startContainer } = require( '../src/api' );
+			const { startContainer } = await import( '../src/api' );
 
 			await startContainer( 'feedface', 'calypso' );
 
@@ -115,7 +115,7 @@ describe( 'startContainer', () => {
 			};
 
 			pollUntilHealthy.mockResolvedValueOnce( 'healthy' );
-			const { startContainer, state } = require( '../src/api' );
+			const { startContainer, state } = await import( '../src/api' );
 
 			await startContainer( 'feedface', 'calypso' );
 
@@ -137,7 +137,7 @@ describe( 'startContainer', () => {
 			};
 
 			pollUntilHealthy.mockResolvedValueOnce( 'ceiling-exceeded' );
-			const { startContainer, state } = require( '../src/api' );
+			const { startContainer, state } = await import( '../src/api' );
 
 			await startContainer( 'feedface', 'calypso' );
 			await new Promise( resolve => setImmediate( resolve ) );

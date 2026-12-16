@@ -1,19 +1,12 @@
-jest.mock( 'hot-shots', () => ( {
-	StatsD: jest.fn( () => ( {
-		increment: jest.fn(),
-		decrement: jest.fn(),
-		gauge: jest.fn(),
-		timing: jest.fn(),
-	} ) ),
-} ) );
+import { beforeEach, describe, expect, test } from 'vitest';
 
-const {
+import {
+	forgetContainerHealth,
 	getImageName,
 	isContainerHealthy,
 	markContainerHealthy,
-	forgetContainerHealth,
 	state,
-} = require( '../src/api' );
+} from '../src/api';
 
 describe( 'isContainerHealthy', () => {
 	beforeEach( () => {
@@ -26,7 +19,7 @@ describe( 'isContainerHealthy', () => {
 	} );
 
 	test( 'returns false when the container is running but not marked healthy', () => {
-		const container = {
+		const container: any = {
 			Id: 'container-id',
 			Image: getImageName( 'feedface' ),
 			State: 'running',
@@ -39,7 +32,7 @@ describe( 'isContainerHealthy', () => {
 	} );
 
 	test( 'returns true once the container id has been marked healthy', () => {
-		const container = {
+		const container: any = {
 			Id: 'container-id',
 			Image: getImageName( 'feedface' ),
 			State: 'running',

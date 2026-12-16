@@ -1,36 +1,26 @@
-jest.mock( 'hot-shots', () => ( {
-	StatsD: jest.fn( () => ( {
-		increment: jest.fn(),
-		decrement: jest.fn(),
-		gauge: jest.fn(),
-		timing: jest.fn(),
-	} ) ),
-} ) );
+import { beforeEach, describe, expect, test, vi, type Mock } from 'vitest';
 
 describe( 'dserve restart recovery', () => {
-	let fetchImpl: jest.Mock;
+	let fetchImpl: Mock;
 
 	beforeEach( () => {
-		jest.resetModules();
+		vi.resetModules();
 
-		fetchImpl = jest.fn().mockResolvedValue( { status: 200 } );
+		fetchImpl = vi.fn().mockResolvedValue( { status: 200 } );
 
 		// node-fetch is called by ensureHealthProbeFor → pollUntilHealthy. Stub it so
 		// tests can control probe responses without real network calls.
-		jest.doMock( 'node-fetch', () => ( {
-			__esModule: true,
-			default: fetchImpl,
-		} ) );
+		vi.doMock( 'node-fetch', () => ( { default: fetchImpl } ) );
 
-		jest.doMock( '../src/builder', () => ( {
+		vi.doMock( '../src/builder', () => ( {
 			pendingHashes: new Set(),
 		} ) );
 
-		jest.doMock( '../src/logger', () => ( {
+		vi.doMock( '../src/logger', () => ( {
 			l: {
-				info: jest.fn(),
-				warn: jest.fn(),
-				error: jest.fn(),
+				info: vi.fn(),
+				warn: vi.fn(),
+				error: vi.fn(),
 			},
 		} ) );
 	} );
@@ -39,7 +29,7 @@ describe( 'dserve restart recovery', () => {
 		const {
 			ensureHealthProbesForRunningContainers,
 			state,
-		} = require( '../src/api' );
+		} = await import( '../src/api' );
 
 		// Simulate the state dserve would be in right after a restart: containers
 		// known from the Docker daemon (via refreshContainers) but healthyContainers
@@ -55,7 +45,7 @@ describe( 'dserve restart recovery', () => {
 					Labels: { calypsoEnvironment: 'calypso' },
 				},
 			],
-		] );
+		] as any );
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
 

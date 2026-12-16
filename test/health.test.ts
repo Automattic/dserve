@@ -1,11 +1,10 @@
-describe( 'probeContainerHealth', () => {
-	beforeEach( () => {
-		jest.resetModules();
-	} );
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { pollUntilHealthy, probeContainerHealth } from '../src/health';
+
+describe( 'probeContainerHealth', () => {
 	test( 'returns true when fetch resolves with 200', async () => {
-		const fetchImpl = jest.fn().mockResolvedValue( { status: 200 } );
-		const { probeContainerHealth } = require( '../src/health' );
+		const fetchImpl = vi.fn().mockResolvedValue( { status: 200 } );
 
 		const result = await probeContainerHealth( 12345, {
 			fetchImpl,
@@ -20,8 +19,7 @@ describe( 'probeContainerHealth', () => {
 	} );
 
 	test( 'returns false when fetch resolves with non-200', async () => {
-		const fetchImpl = jest.fn().mockResolvedValue( { status: 503 } );
-		const { probeContainerHealth } = require( '../src/health' );
+		const fetchImpl = vi.fn().mockResolvedValue( { status: 503 } );
 
 		const result = await probeContainerHealth( 12345, {
 			fetchImpl,
@@ -33,8 +31,7 @@ describe( 'probeContainerHealth', () => {
 	} );
 
 	test( 'returns false when fetch rejects (connection refused)', async () => {
-		const fetchImpl = jest.fn().mockRejectedValue( new Error( 'ECONNREFUSED' ) );
-		const { probeContainerHealth } = require( '../src/health' );
+		const fetchImpl = vi.fn().mockRejectedValue( new Error( 'ECONNREFUSED' ) );
 
 		const result = await probeContainerHealth( 12345, {
 			fetchImpl,
@@ -48,17 +45,15 @@ describe( 'probeContainerHealth', () => {
 
 describe( 'pollUntilHealthy', () => {
 	beforeEach( () => {
-		jest.resetModules();
-		jest.useFakeTimers();
+		vi.useFakeTimers();
 	} );
 
 	afterEach( () => {
-		jest.useRealTimers();
+		vi.useRealTimers();
 	} );
 
 	test( 'resolves with "healthy" on first successful probe', async () => {
-		const fetchImpl = jest.fn().mockResolvedValue( { status: 200 } );
-		const { pollUntilHealthy } = require( '../src/health' );
+		const fetchImpl = vi.fn().mockResolvedValue( { status: 200 } );
 
 		const outcome = await pollUntilHealthy( {
 			port: 12345,
@@ -74,12 +69,11 @@ describe( 'pollUntilHealthy', () => {
 	} );
 
 	test( 'retries until success', async () => {
-		const fetchImpl = jest
+		const fetchImpl = vi
 			.fn()
 			.mockResolvedValueOnce( { status: 503 } )
 			.mockResolvedValueOnce( { status: 503 } )
 			.mockResolvedValueOnce( { status: 200 } );
-		const { pollUntilHealthy } = require( '../src/health' );
 
 		const promise = pollUntilHealthy( {
 			port: 12345,
@@ -91,7 +85,7 @@ describe( 'pollUntilHealthy', () => {
 		} );
 
 		// Drain all pending microtasks + timers until the loop completes.
-		await jest.runAllTimersAsync();
+		await vi.runAllTimersAsync();
 		const outcome = await promise;
 
 		expect( outcome ).toBe( 'healthy' );
@@ -99,8 +93,7 @@ describe( 'pollUntilHealthy', () => {
 	} );
 
 	test( 'resolves with "ceiling-exceeded" when ceilingMs elapses without success', async () => {
-		const fetchImpl = jest.fn().mockResolvedValue( { status: 503 } );
-		const { pollUntilHealthy } = require( '../src/health' );
+		const fetchImpl = vi.fn().mockResolvedValue( { status: 503 } );
 
 		const promise = pollUntilHealthy( {
 			port: 12345,
@@ -111,7 +104,7 @@ describe( 'pollUntilHealthy', () => {
 			probeTimeoutMs: 1000,
 		} );
 
-		await jest.runAllTimersAsync();
+		await vi.runAllTimersAsync();
 		const outcome = await promise;
 
 		expect( outcome ).toBe( 'ceiling-exceeded' );
@@ -121,8 +114,7 @@ describe( 'pollUntilHealthy', () => {
 	} );
 
 	test( 'stops polling when aborted', async () => {
-		const fetchImpl = jest.fn().mockResolvedValue( { status: 503 } );
-		const { pollUntilHealthy } = require( '../src/health' );
+		const fetchImpl = vi.fn().mockResolvedValue( { status: 503 } );
 
 		const abort = { aborted: false };
 		const promise = pollUntilHealthy( {
@@ -136,9 +128,9 @@ describe( 'pollUntilHealthy', () => {
 		} );
 
 		// Let one probe fire, then abort.
-		await jest.advanceTimersByTimeAsync( 500 );
+		await vi.advanceTimersByTimeAsync( 500 );
 		abort.aborted = true;
-		await jest.runAllTimersAsync();
+		await vi.runAllTimersAsync();
 		const outcome = await promise;
 
 		expect( outcome ).toBe( 'aborted' );

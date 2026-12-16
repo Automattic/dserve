@@ -1,43 +1,36 @@
-jest.mock( 'hot-shots', () => ( {
-	StatsD: jest.fn( () => ( {
-		increment: jest.fn(),
-		decrement: jest.fn(),
-		gauge: jest.fn(),
-		timing: jest.fn(),
-	} ) ),
-} ) );
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 describe( 'ensureHealthProbeFor', () => {
-	const pollUntilHealthy = jest.fn();
-	const increment = jest.fn();
+	const pollUntilHealthy = vi.fn();
+	const increment = vi.fn();
 
 	beforeEach( () => {
-		jest.resetModules();
-		jest.clearAllMocks();
+		vi.resetModules();
+		vi.clearAllMocks();
 
-		jest.doMock( '../src/health', () => ( {
+		vi.doMock( '../src/health', () => ( {
 			pollUntilHealthy: pollUntilHealthy.mockResolvedValue( 'healthy' ),
-			probeContainerHealth: jest.fn(),
+			probeContainerHealth: vi.fn(),
 		} ) );
-		jest.doMock( '../src/stats', () => ( {
+		vi.doMock( '../src/stats', () => ( {
 			increment,
-			decrement: jest.fn(),
-			gauge: jest.fn(),
-			timing: jest.fn(),
+			decrement: vi.fn(),
+			gauge: vi.fn(),
+			timing: vi.fn(),
 		} ) );
-		jest.doMock( '../src/builder', () => ( {
+		vi.doMock( '../src/builder', () => ( {
 			pendingHashes: new Set(),
 		} ) );
-		jest.doMock( '../src/logger', () => ( {
+		vi.doMock( '../src/logger', () => ( {
 			l: {
-				info: jest.fn(),
-				warn: jest.fn(),
-				error: jest.fn(),
+				info: vi.fn(),
+				warn: vi.fn(),
+				error: vi.fn(),
 			},
 		} ) );
 	} );
 
-	const runningDserveContainer = ( id: string, hash: string, port: number ) => ( {
+	const runningDserveContainer = ( id: string, hash: string, port: number ): any => ( {
 		Id: id,
 		Image: `dserve-wpcalypso:${ hash }`,
 		State: 'running',
@@ -45,8 +38,8 @@ describe( 'ensureHealthProbeFor', () => {
 		Labels: { calypsoEnvironment: 'calypso' },
 	} );
 
-	test( 'starts a probe when the container is not healthy and not already being probed', () => {
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+	test( 'starts a probe when the container is not healthy and not already being probed', async () => {
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
@@ -62,8 +55,8 @@ describe( 'ensureHealthProbeFor', () => {
 		expect( increment ).toHaveBeenCalledWith( 'health.probe.started' );
 	} );
 
-	test( 'does not start a probe for a container already marked healthy', () => {
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+	test( 'does not start a probe for a container already marked healthy', async () => {
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set( [ 'cid-1' ] );
 		state.probingContainers = new Set();
@@ -76,8 +69,8 @@ describe( 'ensureHealthProbeFor', () => {
 		expect( pollUntilHealthy ).not.toHaveBeenCalled();
 	} );
 
-	test( 'does not start a duplicate probe when one is already in flight', () => {
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+	test( 'does not start a duplicate probe when one is already in flight', async () => {
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set( [ 'cid-1' ] );
@@ -90,13 +83,13 @@ describe( 'ensureHealthProbeFor', () => {
 		expect( pollUntilHealthy ).not.toHaveBeenCalled();
 	} );
 
-	test( 'skips containers whose image is not a dserve image', () => {
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+	test( 'skips containers whose image is not a dserve image', async () => {
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
 
-		const container = {
+		const container: any = {
 			Id: 'cid-1',
 			Image: 'nginx:latest',
 			State: 'running',
@@ -110,13 +103,13 @@ describe( 'ensureHealthProbeFor', () => {
 		expect( pollUntilHealthy ).not.toHaveBeenCalled();
 	} );
 
-	test( 'skips containers that have no published port yet', () => {
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+	test( 'skips containers that have no published port yet', async () => {
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
 
-		const container = {
+		const container: any = {
 			Id: 'cid-1',
 			Image: 'dserve-wpcalypso:abcdef',
 			State: 'running',
@@ -132,7 +125,7 @@ describe( 'ensureHealthProbeFor', () => {
 	} );
 
 	test( 'removes the id from probingContainers once the probe resolves and marks healthy', async () => {
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
@@ -150,7 +143,7 @@ describe( 'ensureHealthProbeFor', () => {
 
 	test( 'emits health.probe.fail_open and marks healthy on ceiling-exceeded', async () => {
 		pollUntilHealthy.mockResolvedValueOnce( 'ceiling-exceeded' );
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
@@ -167,7 +160,7 @@ describe( 'ensureHealthProbeFor', () => {
 
 	test( 'emits health.probe.aborted when the probe loop is aborted', async () => {
 		pollUntilHealthy.mockResolvedValueOnce( 'aborted' );
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();
@@ -185,7 +178,7 @@ describe( 'ensureHealthProbeFor', () => {
 
 	test( 'emits health.probe.error when pollUntilHealthy rejects unexpectedly', async () => {
 		pollUntilHealthy.mockRejectedValueOnce( new Error( 'boom' ) );
-		const { ensureHealthProbeFor, state } = require( '../src/api' );
+		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
 		state.probingContainers = new Set();

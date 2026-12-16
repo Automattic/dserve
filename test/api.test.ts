@@ -1,19 +1,19 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-jest.mock( '../src/health', () => ( {
-	pollUntilHealthy: jest.fn().mockResolvedValue( 'healthy' ),
-	probeContainerHealth: jest.fn(),
+vi.mock( '../src/health', () => ( {
+	pollUntilHealthy: vi.fn().mockResolvedValue( 'healthy' ),
+	probeContainerHealth: vi.fn(),
 } ) );
 
-jest.mock( '../src/logger', () => ( {
+vi.mock( '../src/logger', () => ( {
 	l: {
-		info: jest.fn(),
-		warn: jest.fn(),
-		error: jest.fn(),
-		child: jest.fn().mockReturnValue( {
-			info: jest.fn(),
-			warn: jest.fn(),
-			error: jest.fn(),
+		info: vi.fn(),
+		warn: vi.fn(),
+		error: vi.fn(),
+		child: vi.fn().mockReturnValue( {
+			info: vi.fn(),
+			warn: vi.fn(),
+			error: vi.fn(),
 		} ),
 	},
 	ringbuffer: { records: [] as any[] },
@@ -22,9 +22,11 @@ jest.mock( '../src/logger', () => ( {
 import { CONTAINER_EXPIRY_TIME } from '../src/constants';
 
 import {
+	ensureHealthProbesForRunningContainers,
 	getBuildBackendFromBuilderVersion,
 	getExpiredContainers,
 	getImageName,
+	reconcileHealthyContainers,
 	state,
 } from '../src/api';
 
@@ -99,10 +101,9 @@ describe( 'api', () => {
 
 	describe( 'refreshContainers healthyContainers cleanup', () => {
 		test( 'drops healthy ids that are no longer present in state.containers', () => {
-			const { state, reconcileHealthyContainers } = require( '../src/api' );
 			state.containers = new Map( [
 				[ 'alive', { Id: 'alive', Image: 'dserve-wpcalypso:a' } ],
-			] );
+			] as any );
 			state.healthyContainers = new Set( [ 'alive', 'ghost' ] );
 
 			reconcileHealthyContainers();
@@ -111,11 +112,10 @@ describe( 'api', () => {
 		} );
 
 		test( 'is a no-op when every healthy id is still present', () => {
-			const { state, reconcileHealthyContainers } = require( '../src/api' );
 			state.containers = new Map( [
 				[ 'a', { Id: 'a' } ],
 				[ 'b', { Id: 'b' } ],
-			] );
+			] as any );
 			state.healthyContainers = new Set( [ 'a', 'b' ] );
 
 			reconcileHealthyContainers();
@@ -124,10 +124,9 @@ describe( 'api', () => {
 		} );
 
 		test( 'drops probing ids that are no longer present in state.containers', () => {
-			const { state, reconcileHealthyContainers } = require( '../src/api' );
 			state.containers = new Map( [
 				[ 'alive', { Id: 'alive', Image: 'dserve-wpcalypso:a' } ],
-			] );
+			] as any );
 			state.healthyContainers = new Set();
 			state.probingContainers = new Set( [ 'alive', 'ghost' ] );
 
@@ -139,11 +138,6 @@ describe( 'api', () => {
 
 	describe( 'ensureHealthProbesForRunningContainers', () => {
 		test( 'starts a probe for each running dserve container that is not yet healthy', () => {
-			const {
-				ensureHealthProbesForRunningContainers,
-				state,
-			} = require( '../src/api' );
-
 			state.containers = new Map( [
 				[
 					'cid-1',
@@ -165,7 +159,7 @@ describe( 'api', () => {
 						Labels: { calypsoEnvironment: 'jetpack' },
 					},
 				],
-			] );
+			] as any );
 			state.healthyContainers = new Set();
 			state.probingContainers = new Set();
 
@@ -176,11 +170,6 @@ describe( 'api', () => {
 		} );
 
 		test( 'skips containers that are not in running state', () => {
-			const {
-				ensureHealthProbesForRunningContainers,
-				state,
-			} = require( '../src/api' );
-
 			state.containers = new Map( [
 				[
 					'cid-1',
@@ -192,7 +181,7 @@ describe( 'api', () => {
 						Labels: { calypsoEnvironment: 'calypso' },
 					},
 				],
-			] );
+			] as any );
 			state.healthyContainers = new Set();
 			state.probingContainers = new Set();
 

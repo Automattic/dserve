@@ -1,19 +1,12 @@
-jest.mock( 'hot-shots', () => ( {
-	StatsD: jest.fn( () => ( {
-		increment: jest.fn(),
-		decrement: jest.fn(),
-		gauge: jest.fn(),
-		timing: jest.fn(),
-	} ) ),
-} ) );
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 describe( 'refreshContainers fire-and-forget invariant', () => {
-	const listContainers = jest.fn();
-	const pollUntilHealthy = jest.fn();
+	const listContainers = vi.fn();
+	const pollUntilHealthy = vi.fn();
 
 	beforeEach( () => {
-		jest.resetModules();
-		jest.clearAllMocks();
+		vi.resetModules();
+		vi.clearAllMocks();
 
 		listContainers.mockResolvedValue( [
 			{
@@ -25,34 +18,35 @@ describe( 'refreshContainers fire-and-forget invariant', () => {
 			},
 		] );
 
-		jest.doMock( 'dockerode', () =>
-			jest.fn().mockImplementation( () => ( {
-				listContainers,
-			} ) )
-		);
-		jest.doMock( '../src/builder', () => ( {
+		vi.doMock( 'dockerode', () => ( {
+			// A function, not an arrow, as dserve constructs it with `new`.
+			default: vi.fn( function () {
+				return { listContainers };
+			} ),
+		} ) );
+		vi.doMock( '../src/builder', () => ( {
 			pendingHashes: new Set(),
 		} ) );
-		jest.doMock( '../src/logger', () => ( {
+		vi.doMock( '../src/logger', () => ( {
 			l: {
-				info: jest.fn(),
-				warn: jest.fn(),
-				error: jest.fn(),
+				info: vi.fn(),
+				warn: vi.fn(),
+				error: vi.fn(),
 			},
 		} ) );
-		jest.doMock( '../src/health', () => ( {
+		vi.doMock( '../src/health', () => ( {
 			pollUntilHealthy,
-			probeContainerHealth: jest.fn(),
+			probeContainerHealth: vi.fn(),
 		} ) );
 	} );
 
 	test( 'refreshContainers resolves without waiting for probes to complete', async () => {
 		// Probe promise that never resolves. If refreshContainers were to await
-		// the fire-and-forget probe chain, this test would hang until jest's
+		// the fire-and-forget probe chain, this test would hang until vitest's
 		// default 5s timeout and fail.
 		pollUntilHealthy.mockReturnValueOnce( new Promise( () => {} ) );
 
-		const { refreshContainers, state } = require( '../src/api' );
+		const { refreshContainers, state } = await import( '../src/api' );
 
 		const start = Date.now();
 		await refreshContainers();
