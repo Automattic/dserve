@@ -396,7 +396,7 @@ function firePollLoop(
 		intervalMs: config.build.healthProbeIntervalMs,
 		ceilingMs: config.build.healthProbeCeilingMs,
 		probeTimeoutMs: 1000,
-		shouldAbort: () => ! state.containers.has( containerId ),
+		shouldAbort: () => state.containers.get( containerId )?.State !== 'running',
 	} )
 		.then(
 			outcome => {
@@ -416,7 +416,7 @@ function firePollLoop(
 					increment( 'health.probe.aborted' );
 					l.info(
 						{ containerId, commitHash, freePort: port },
-						'Health probe aborted (container disappeared)'
+						'Health probe aborted (container gone or stopped)'
 					);
 				}
 			},
@@ -618,18 +618,9 @@ export function isContainerReadyToServe( hash: CommitHash, env?: RunEnv ): boole
 }
 
 export function reconcileHealthyContainers(): void {
-	const aliveIds = new Set< string >();
-	for ( const container of state.containers.values() ) {
-		aliveIds.add( container.Id );
-	}
-	for ( const id of Array.from( state.healthyContainers ) ) {
-		if ( ! aliveIds.has( id ) ) {
+	for ( const id of state.healthyContainers ) {
+		if ( ! state.containers.has( id ) ) {
 			state.healthyContainers.delete( id );
-		}
-	}
-	for ( const id of Array.from( state.probingContainers ) ) {
-		if ( ! aliveIds.has( id ) ) {
-			state.probingContainers.delete( id );
 		}
 	}
 }

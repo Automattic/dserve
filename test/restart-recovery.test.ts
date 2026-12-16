@@ -1,10 +1,38 @@
+import type { ContainerInfo } from 'dockerode';
 import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from 'vitest';
 
 describe( 'dserve restart recovery', () => {
 	let fetchImpl: Mock;
+	const listContainers = vi.fn();
+	const increment = vi.fn();
+	const warn = vi.fn();
+	const info = vi.fn();
+	const container: ContainerInfo = {
+		Id: 'post-restart-id',
+		Names: [ '/restored_container' ],
+		Image: 'dserve-wpcalypso:abc123',
+		ImageID: 'sha256:local-image',
+		State: 'running',
+		Status: 'Up',
+		Ports: [ { IP: '0.0.0.0', PrivatePort: 3000, PublicPort: 54321, Type: 'tcp' } ],
+		Labels: { calypsoEnvironment: 'calypso' },
+		Command: 'node server.js',
+		Created: Math.floor( Date.now() / 1000 ),
+		HostConfig: { NetworkMode: 'bridge' },
+		NetworkSettings: { Networks: {} },
+		Mounts: [],
+	};
 
 	beforeEach( () => {
 		vi.resetModules();
+		vi.clearAllMocks();
+		listContainers.mockReset().mockResolvedValue( [ container ] );
+		vi.doMock( 'dockerode', () => ( {
+			default: vi.fn( function () {
+				return { listContainers };
+			} ),
+		} ) );
+		vi.doMock( '../src/stats', () => ( { increment } ) );
 
 		fetchImpl = vi.fn().mockResolvedValue( { status: 200 } );
 
@@ -18,8 +46,8 @@ describe( 'dserve restart recovery', () => {
 
 		vi.doMock( '../src/logger', () => ( {
 			l: {
-				info: vi.fn(),
-				warn: vi.fn(),
+				info,
+				warn,
 				error: vi.fn(),
 			},
 		} ) );
@@ -27,44 +55,60 @@ describe( 'dserve restart recovery', () => {
 
 	afterEach( () => {
 		vi.unstubAllGlobals();
+		vi.useRealTimers();
 	} );
 
-	test( 'a running container discovered via refresh (not startContainer) eventually becomes healthy', async () => {
-		const {
-			ensureHealthProbesForRunningContainers,
-			state,
-		} = await import( '../src/api' );
+	test( 'marks an existing running container healthy after the first refresh', async () => {
+		const { refreshContainers, state } = await import( '../src/api' );
 
-		// Simulate the state dserve would be in right after a restart: containers
-		// known from the Docker daemon (via refreshContainers) but healthyContainers
-		// empty because the in-memory set was lost on restart.
-		state.containers = new Map( [
-			[
-				'post-restart-id',
-				{
-					Id: 'post-restart-id',
-					Image: 'dserve-wpcalypso:abc123',
-					State: 'running',
-					Ports: [ { PublicPort: 54321 } ],
-					Labels: { calypsoEnvironment: 'calypso' },
-				},
-			],
-		] as any );
-		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		await refreshContainers();
 
-		// In production this is called fire-and-forget from refreshContainers, but
-		// the function returns a Promise<void> explicitly so tests can await the
-		// full chain deterministically without microtask bookkeeping.
-		await ensureHealthProbesForRunningContainers();
+		expect( listContainers ).toHaveBeenCalledWith( { all: true } );
+		await vi.waitFor( () => expect( state.healthyContainers.has( container.Id ) ).toBe( true ) );
+		expect( state.probingContainers.has( container.Id ) ).toBe( false );
+		expect( fetchImpl.mock.calls[ 0 ][ 0 ] ).toBe( 'http://127.0.0.1:54321/health' );
+	} );
 
-		expect( state.healthyContainers.has( 'post-restart-id' ) ).toBe( true );
-		expect( state.probingContainers.has( 'post-restart-id' ) ).toBe( false );
+	test( 'aborts an in-flight poll when Docker still lists the container as exited', async () => {
+		vi.useFakeTimers();
+		fetchImpl.mockResolvedValue( { status: 503 } );
+		const { ensureHealthProbeFor, refreshContainers, state } = await import( '../src/api' );
+		state.containers.set( container.Id, container );
+		const probe = ensureHealthProbeFor( container );
+		expect( fetchImpl ).toHaveBeenCalledTimes( 1 );
 
-		// Proves the real pollUntilHealthy → probeContainerHealth → fetch path ran,
-		// not a mock shortcut.
-		expect( fetchImpl ).toHaveBeenCalled();
-		const url = fetchImpl.mock.calls[ 0 ][ 0 ];
-		expect( url ).toBe( 'http://127.0.0.1:54321/health' );
+		listContainers.mockResolvedValueOnce( [ { ...container, State: 'exited' } ] );
+		await refreshContainers();
+		await vi.runAllTimersAsync();
+		await probe;
+
+		expect( increment ).toHaveBeenCalledWith( 'health.probe.aborted' );
+		expect( increment ).not.toHaveBeenCalledWith( 'health.probe.fail_open' );
+		expect( state.healthyContainers.has( container.Id ) ).toBe( false );
+		expect( state.probingContainers.has( container.Id ) ).toBe( false );
+		expect( fetchImpl ).toHaveBeenCalledTimes( 1 );
+		expect( info ).toHaveBeenCalledWith(
+			expect.objectContaining( { containerId: container.Id } ),
+			'Health probe aborted (container gone or stopped)'
+		);
+	} );
+
+	test( 'keeps one poll loop across a transiently empty listing', async () => {
+		vi.useFakeTimers();
+		fetchImpl.mockResolvedValueOnce( { status: 503 } );
+		listContainers.mockResolvedValueOnce( [ container ] )
+			.mockResolvedValueOnce( [] )
+			.mockResolvedValueOnce( [ container ] );
+		const { refreshContainers, state } = await import( '../src/api' );
+
+		await refreshContainers();
+		await refreshContainers();
+		await refreshContainers();
+		await vi.runAllTimersAsync();
+
+		expect( increment.mock.calls.filter( ( [ metric ] ) => metric === 'health.probe.started' ) )
+			.toHaveLength( 1 );
+		expect( fetchImpl ).toHaveBeenCalledTimes( 2 );
+		expect( state.healthyContainers.has( container.Id ) ).toBe( true );
 	} );
 } );
