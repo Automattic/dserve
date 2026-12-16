@@ -150,7 +150,7 @@ describe( 'api', () => {
 				],
 			] as any );
 			state.healthyContainers = new Set();
-			state.probingContainers = new Set();
+			state.probingContainers = new Map();
 
 			ensureHealthProbesForRunningContainers();
 
@@ -172,7 +172,7 @@ describe( 'api', () => {
 				],
 			] as any );
 			state.healthyContainers = new Set();
-			state.probingContainers = new Set();
+			state.probingContainers = new Map();
 
 			ensureHealthProbesForRunningContainers();
 

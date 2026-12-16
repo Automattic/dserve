@@ -42,7 +42,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container = runningDserveContainer( 'cid-1', 'abcdef', 12345 );
 		state.containers.set( container.Id, container );
@@ -65,7 +65,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set( [ 'cid-1' ] );
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container = runningDserveContainer( 'cid-1', 'abcdef', 12345 );
 		state.containers.set( container.Id, container );
@@ -79,7 +79,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set( [ 'cid-1' ] );
+		state.probingContainers = new Map( [ [ 'cid-1', Symbol() ] ] );
 
 		const container = runningDserveContainer( 'cid-1', 'abcdef', 12345 );
 		state.containers.set( container.Id, container );
@@ -93,7 +93,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container: any = {
 			Id: 'cid-1',
@@ -113,7 +113,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container: any = {
 			Id: 'cid-1',
@@ -134,7 +134,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container = runningDserveContainer( 'cid-1', 'abcdef', 12345 );
 		state.containers.set( container.Id, container );
@@ -152,7 +152,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container = runningDserveContainer( 'cid-1', 'abcdef', 12345 );
 		state.containers.set( container.Id, container );
@@ -169,7 +169,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container = runningDserveContainer( 'cid-1', 'abcdef', 12345 );
 		state.containers.set( container.Id, container );
@@ -187,7 +187,7 @@ describe( 'ensureHealthProbeFor', () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		const container = runningDserveContainer( 'cid-1', 'abcdef', 12345 );
 		state.containers.set( container.Id, container );

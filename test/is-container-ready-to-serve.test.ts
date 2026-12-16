@@ -44,7 +44,7 @@ describe( 'isContainerReadyToServe', () => {
 		const { isContainerReadyToServe, state } = await import( '../src/api' );
 		state.containers = new Map( [ [ runningContainer.Id, runningContainer ] ] );
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( false );
 	} );
@@ -55,7 +55,7 @@ describe( 'isContainerReadyToServe', () => {
 		const { isContainerReadyToServe, markContainerHealthy, state } = await import( '../src/api' );
 		state.containers = new Map( [ [ runningContainer.Id, runningContainer ] ] );
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 		markContainerHealthy( runningContainer.Id );
 
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( true );
@@ -83,7 +83,7 @@ describe( 'isContainerReadyToServe', () => {
 		const { isContainerReadyToServe, state } = await import( '../src/api' );
 		state.containers = new Map( [ [ runningContainer.Id, runningContainer ] ] );
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( true );
 	} );
@@ -94,7 +94,7 @@ describe( 'isContainerReadyToServe', () => {
 		const { isContainerReadyToServe, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();
-		state.probingContainers = new Set();
+		state.probingContainers = new Map();
 
 		expect( isContainerReadyToServe( 'feedface', 'calypso' ) ).toBe( false );
 	} );

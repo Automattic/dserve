@@ -59,6 +59,7 @@ describe( 'image-runner middleware', () => {
 	const createContainer = vi.fn();
 	const pull = vi.fn();
 	const followProgress = vi.fn();
+	const increment = vi.fn();
 	const fetchImpl = vi.fn();
 	const proxy = vi.fn( ( _req, res ) => res.end( 'proxied' ) );
 	const start = vi.fn( async () => { containers = [ RUNNING_CONTAINER ]; } );
@@ -190,7 +191,7 @@ describe( 'image-runner middleware', () => {
 		vi.doMock( '../src/logger', () => ( {
 			l: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 		} ) );
-		vi.doMock( '../src/stats', () => ( { increment: vi.fn(), timing: vi.fn() } ) );
+		vi.doMock( '../src/stats', () => ( { increment, timing: vi.fn() } ) );
 
 		git = mockGit();
 		git.landOnTrunk( OLD_TRUNK, 72 );
@@ -204,6 +205,7 @@ describe( 'image-runner middleware', () => {
 	} );
 
 	afterEach( () => {
+		vi.useRealTimers();
 		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
 	} );
@@ -281,6 +283,112 @@ describe( 'image-runner middleware', () => {
 		resolveProbe( { status: 200 } );
 		await vi.waitFor( () => expect( api.state.healthyContainers.has( RUNNING_CONTAINER.Id ) ).toBe( true ) );
 		expect( ( await requestContainer( middleware, '*/*' ) ).body ).toBe( 'proxied' );
+	} );
+
+	test( 'probes a revived container on a fresh clock instead of the old ceiling', async () => {
+		vi.useFakeTimers();
+		setupRunningImage();
+		fetchImpl.mockReset().mockResolvedValue( { status: 503 } );
+		const { api, middleware } = await loadModules();
+		await vi.advanceTimersByTimeAsync( 1000 );
+
+		containers = [ { ...RUNNING_CONTAINER, State: 'exited' } ];
+		await api.refreshContainers();
+		await vi.advanceTimersByTimeAsync( 100 );
+
+		const revived = await requestContainer( middleware, '*/*' );
+
+		expect( revived.status ).toBe( 503 );
+		const started = increment.mock.calls.filter( ( [ metric ] ) => metric === 'health.probe.started' );
+		expect( started ).toHaveLength( 2 );
+
+		// Past the old loop's 30s ceiling, before the new loop's.
+		await vi.advanceTimersByTimeAsync( 29_500 );
+		expect( api.state.healthyContainers.has( RUNNING_CONTAINER.Id ) ).toBe( false );
+		expect( ( await requestContainer( middleware, '*/*' ) ).status ).toBe( 503 );
+
+		fetchImpl.mockResolvedValue( { status: 200 } );
+		await vi.advanceTimersByTimeAsync( 1000 );
+		expect( ( await requestContainer( middleware, '*/*' ) ).body ).toBe( 'proxied' );
+	} );
+
+	test( 'does not mark healthy when the old probe ceiling passes during start', async () => {
+		vi.useFakeTimers();
+		setupRunningImage();
+		const probes: Array< ( response: { status: number } ) => void > = [];
+		fetchImpl.mockReset().mockImplementation(
+			() => new Promise( resolve => { probes.push( resolve ); } )
+		);
+		let finishStart: () => void = () => {};
+		let startCalled: () => void = () => {};
+		const startPending = new Promise< void >( resolve => { startCalled = resolve; } );
+		start.mockImplementationOnce(
+			() =>
+				new Promise< void >( resolve => {
+					startCalled();
+					finishStart = () => {
+						containers = [ RUNNING_CONTAINER ];
+						resolve();
+					};
+				} )
+		);
+		const { api, middleware } = await loadModules();
+		containers = [ { ...RUNNING_CONTAINER, State: 'exited' } ];
+		await api.refreshContainers();
+
+		const reviving = requestContainer( middleware, '*/*' );
+		await startPending;
+		await vi.advanceTimersByTimeAsync( 30_001 );
+		probes[ 0 ]( { status: 503 } );
+		await vi.advanceTimersByTimeAsync( 0 );
+		await vi.advanceTimersByTimeAsync( 0 );
+
+		finishStart();
+		const response = await reviving;
+
+		expect( response.status ).toBe( 503 );
+		expect( response.body ).toBe( 'Container not ready' );
+		expect( proxy ).not.toHaveBeenCalled();
+	} );
+
+	test( 'answers not-ready to a request arriving while a revive is starting', async () => {
+		vi.useFakeTimers();
+		setupRunningImage();
+		fetchImpl.mockReset().mockResolvedValue( { status: 200 } );
+		let finishStart: () => void = () => {};
+		let startCalled: () => void = () => {};
+		const startPending = new Promise< void >( resolve => { startCalled = resolve; } );
+		start.mockImplementationOnce(
+			() =>
+				new Promise< void >( resolve => {
+					startCalled();
+					finishStart = () => {
+						containers = [ RUNNING_CONTAINER ];
+						resolve();
+					};
+				} )
+		);
+		const { api, middleware } = await loadModules();
+		await vi.advanceTimersByTimeAsync( 0 );
+		await vi.advanceTimersByTimeAsync( 0 );
+		expect( api.state.healthyContainers.has( RUNNING_CONTAINER.Id ) ).toBe( true );
+		containers = [ { ...RUNNING_CONTAINER, State: 'exited' } ];
+		await api.refreshContainers();
+
+		const reviving = requestContainer( middleware, '*/*' );
+		await startPending;
+		// Docker reports the started container as running while start still awaits.
+		containers = [ RUNNING_CONTAINER ];
+		fetchImpl.mockReset().mockImplementation( () => new Promise( () => {} ) );
+		await api.refreshContainers();
+		const other = await requestContainer( middleware, '*/*' );
+		finishStart();
+		const revived = await reviving;
+
+		expect( other.status ).toBe( 503 );
+		expect( other.body ).toBe( 'Container not ready' );
+		expect( revived.status ).toBe( 503 );
+		expect( proxy ).not.toHaveBeenCalled();
 	} );
 
 	test( 'records an access time for a not-ready container', async () => {

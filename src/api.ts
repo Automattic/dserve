@@ -31,7 +31,8 @@ type APIState = {
 	branchHashes: Map< CommitHash, BranchName >;
 	containers: Map< string, Docker.ContainerInfo >;
 	healthyContainers: Set< string >;
-	probingContainers: Set< string >;
+	// Id -> token of the loop probing it; a revive drops the entry, retiring the loop.
+	probingContainers: Map< string, symbol >;
 	localImages: Map< ImageName, Docker.ImageInfo >;
 	pullingImages: Map< ImageName, Promise< DockerodeStream > >;
 	remoteBranches: Map< BranchName, CommitHash >;
@@ -44,7 +45,7 @@ export const state: APIState = {
 	branchHashes: new Map(),
 	containers: new Map(),
 	healthyContainers: new Set(),
-	probingContainers: new Set(),
+	probingContainers: new Map(),
 	localImages: new Map(),
 	pullingImages: new Map(),
 	remoteBranches: new Map(),
@@ -387,11 +388,19 @@ function firePollLoop( container: ContainerInfo, port: number ): Promise< void >
 		...( commitHash ? { commitHash } : { image: container.Image } ),
 	};
 
-	state.probingContainers.add( containerId );
+	const token = Symbol( containerId );
+	state.probingContainers.set( containerId, token );
 	increment( 'health.probe.started' );
 
+	const isCurrent = () => state.probingContainers.get( containerId ) === token;
 	const cleanup = () => {
-		state.probingContainers.delete( containerId );
+		if ( isCurrent() ) {
+			state.probingContainers.delete( containerId );
+		}
+	};
+	const logAborted = () => {
+		increment( 'health.probe.aborted' );
+		l.info( logContext, 'Health probe aborted (container revived)' );
 	};
 
 	return pollUntilHealthy( {
@@ -401,12 +410,16 @@ function firePollLoop( container: ContainerInfo, port: number ): Promise< void >
 		intervalMs: config.build.healthProbeIntervalMs,
 		ceilingMs: config.build.healthProbeCeilingMs,
 		probeTimeoutMs: config.build.healthProbeTimeoutMs,
-		shouldAbort: () => state.containers.get( containerId )?.State !== 'running',
+		shouldAbort: () =>
+			! isCurrent() || state.containers.get( containerId )?.State !== 'running',
 	} )
 		.then(
 			outcome => {
+				const current = isCurrent();
 				cleanup();
-				if ( outcome === 'healthy' ) {
+				if ( ! current ) {
+					logAborted();
+				} else if ( outcome === 'healthy' ) {
 					increment( 'health.probe.healthy' );
 					l.info( logContext, 'Container reported healthy' );
 					markContainerHealthy( containerId );
@@ -423,7 +436,12 @@ function firePollLoop( container: ContainerInfo, port: number ): Promise< void >
 				}
 			},
 			err => {
+				const current = isCurrent();
 				cleanup();
+				if ( ! current ) {
+					logAborted();
+					return;
+				}
 				increment( 'health.probe.error' );
 				l.error( { ...logContext, err }, 'Unexpected error in health probe loop' );
 			}
@@ -1149,6 +1167,8 @@ export async function reviveContainer( containerInfo: ContainerInfo ) {
 	const containerName = getContainerName( containerInfo );
 	const container = docker.getContainer( containerInfo.Id );
 	state.healthyContainers.delete( containerInfo.Id );
+	// Removed before start so the refresh after start begins a fresh probe loop.
+	state.probingContainers.delete( containerInfo.Id );
 
 	// Try to start the container. Due concurrent requests the container
 	// maybe alredy be starting at this point anyway.
