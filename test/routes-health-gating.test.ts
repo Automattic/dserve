@@ -12,23 +12,14 @@ describe( 'decideRouteAction', () => {
 		isHealthy: true,
 		didFail: false,
 		shouldReset: false,
-		acceptsHtml: true,
 	};
 
 	test( 'proxies when container is running and healthy', () => {
 		expect( decideRouteAction( baseFacts ) ).toEqual( { kind: 'proxy' } );
 	} );
 
-	test( 'shows loading page when running but not healthy and client wants HTML', () => {
-		expect(
-			decideRouteAction( { ...baseFacts, isHealthy: false, acceptsHtml: true } )
-		).toEqual( { kind: 'loading', message: 'Starting container, this page will refresh shortly' } );
-	} );
-
-	test( 'returns 503 when running but not healthy and client does not want HTML', () => {
-		expect(
-			decideRouteAction( { ...baseFacts, isHealthy: false, acceptsHtml: false } )
-		).toEqual( { kind: 'not-ready' } );
+	test( 'reports not-ready when the container is running but unhealthy', () => {
+		expect( decideRouteAction( { ...baseFacts, isHealthy: false } ) ).toEqual( { kind: 'not-ready' } );
 	} );
 
 	test( 'reports "build in progress" when building', () => {

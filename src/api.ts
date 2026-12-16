@@ -377,11 +377,16 @@ export async function deleteImage( hash: CommitHash ) {
 		l.error( { err, commitHash: hash }, 'failed to remove image' );
 	}
 }
-function firePollLoop(
-	containerId: string,
-	commitHash: CommitHash,
-	port: number
-): Promise< void > {
+
+function firePollLoop( container: ContainerInfo, port: number ): Promise< void > {
+	const containerId = container.Id;
+	const commitHash = extractCommitFromImage( container.Image );
+	const logContext = {
+		containerId,
+		freePort: port,
+		...( commitHash ? { commitHash } : { image: container.Image } ),
+	};
+
 	state.probingContainers.add( containerId );
 	increment( 'health.probe.started' );
 
@@ -403,30 +408,24 @@ function firePollLoop(
 				cleanup();
 				if ( outcome === 'healthy' ) {
 					increment( 'health.probe.healthy' );
-					l.info( { containerId, commitHash, freePort: port }, 'Container reported healthy' );
+					l.info( logContext, 'Container reported healthy' );
 					markContainerHealthy( containerId );
 				} else if ( outcome === 'ceiling-exceeded' ) {
 					increment( 'health.probe.fail_open' );
 					l.warn(
-						{ containerId, commitHash, freePort: port },
+						logContext,
 						'Container /health did not return 200 before ceiling; failing open'
 					);
 					markContainerHealthy( containerId );
 				} else {
 					increment( 'health.probe.aborted' );
-					l.info(
-						{ containerId, commitHash, freePort: port },
-						'Health probe aborted (container gone or stopped)'
-					);
+					l.info( logContext, 'Health probe aborted (container gone or stopped)' );
 				}
 			},
 			err => {
 				cleanup();
 				increment( 'health.probe.error' );
-				l.error(
-					{ err, containerId, commitHash, freePort: port },
-					'Unexpected error in health probe loop'
-				);
+				l.error( { ...logContext, err }, 'Unexpected error in health probe loop' );
 			}
 		)
 		// Belt-and-suspenders: the .then handlers above catch both branches, so
@@ -442,13 +441,12 @@ export function ensureHealthProbeFor( container: ContainerInfo ): Promise< void 
 	if ( state.healthyContainers.has( containerId ) ) return Promise.resolve();
 	if ( state.probingContainers.has( containerId ) ) return Promise.resolve();
 
-	const commitHash = extractCommitFromImage( container.Image );
-	if ( ! commitHash ) return Promise.resolve();
+	if ( container.Labels?.calypsoEnvironment === undefined ) return Promise.resolve();
 
-	const port = container.Ports && container.Ports[ 0 ] && container.Ports[ 0 ].PublicPort;
+	const port = container.Ports?.[ 0 ]?.PublicPort;
 	if ( ! port ) return Promise.resolve();
 
-	return firePollLoop( containerId, commitHash, port );
+	return firePollLoop( container, port );
 }
 
 export async function startContainer( commitHash: CommitHash, env: RunEnv ) {
@@ -607,14 +605,13 @@ export function isContainerHealthy( hash: CommitHash, env?: RunEnv ): boolean {
 	return state.healthyContainers.has( container.Id );
 }
 
-// Policy layer on top of isContainerHealthy: honors the healthGateEnabled kill
-// switch. When the gate is disabled, any running container is considered ready
-// to serve (pre-QAO-358 behavior).
+export function isReadyContainer( container: ContainerInfo ): boolean {
+	return ! config.build.healthGateEnabled || state.healthyContainers.has( container.Id );
+}
+
 export function isContainerReadyToServe( hash: CommitHash, env?: RunEnv ): boolean {
-	if ( ! config.build.healthGateEnabled ) {
-		return isContainerRunning( hash, env );
-	}
-	return isContainerHealthy( hash, env );
+	const container = getRunningContainerForHash( hash, env );
+	return !! container && isReadyContainer( container );
 }
 
 export function reconcileHealthyContainers(): void {

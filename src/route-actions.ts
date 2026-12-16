@@ -7,13 +7,11 @@ export type RouteFacts = {
 	isHealthy: boolean;
 	didFail: boolean;
 	shouldReset: boolean;
-	acceptsHtml: boolean;
 };
 
 export type RouteAction =
 	| { kind: 'reset' }
 	| { kind: 'proxy' }
-	| { kind: 'loading'; message: string }
 	| { kind: 'not-ready' }
 	| { kind: 'show-build-log' }
 	| { kind: 'enqueue-build' }
@@ -27,12 +25,6 @@ export function decideRouteAction( facts: RouteFacts ): RouteAction {
 	if ( facts.isRunning ) {
 		if ( facts.isHealthy ) {
 			return { kind: 'proxy' };
-		}
-		if ( facts.acceptsHtml ) {
-			return {
-				kind: 'loading',
-				message: 'Starting container, this page will refresh shortly',
-			};
 		}
 		return { kind: 'not-ready' };
 	}

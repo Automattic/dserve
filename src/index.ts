@@ -20,6 +20,7 @@ import {
 	getBranchHashes,
 } from './api';
 import { decideRouteAction } from './route-actions';
+import { respondNotReady } from './not-ready';
 
 import { ONE_MINUTE, ONE_SECOND, TEN_MINUTES } from './constants';
 
@@ -203,7 +204,6 @@ calypsoServer.get( '*', async ( req: express.Request, res: express.Response ) =>
 	const isRunning = isContainerRunning( commitHash, runEnv );
 	const isHealthy = isContainerReadyToServe( commitHash, runEnv );
 	const shouldReset = Boolean( req.query.reset );
-	const acceptsHtml = ( req.header( 'accept' ) || '' ).includes( 'text/html' );
 
 	const action = decideRouteAction( {
 		commitHash,
@@ -214,7 +214,6 @@ calypsoServer.get( '*', async ( req: express.Request, res: express.Response ) =>
 		isHealthy,
 		didFail: didBuildFail( commitHash ),
 		shouldReset,
-		acceptsHtml,
 	} );
 
 	switch ( action.kind ) {
@@ -231,13 +230,8 @@ calypsoServer.get( '*', async ( req: express.Request, res: express.Response ) =>
 			proxy( req, res );
 			return;
 		}
-		case 'loading': {
-			renderApp( { message: action.message, startedServerAt } ).pipe( res );
-			return;
-		}
 		case 'not-ready': {
-			res.set( 'Retry-After', '2' );
-			res.status( 503 ).send( 'Container not ready' );
+			respondNotReady( req, res );
 			return;
 		}
 		case 'show-build-log': {

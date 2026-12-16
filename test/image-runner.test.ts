@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import express from 'express';
+import { get as httpGet, IncomingHttpHeaders } from 'http';
+import type { AddressInfo } from 'net';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { FakeGit, mockGit } from './fake-git';
 
@@ -30,6 +33,15 @@ const NEW_CONTAINER = {
 	Labels: { calypsoEnvironment: 'calypso' },
 };
 
+const CONTAINER_HOST = 'container-happy-turing.calypso.live';
+const RUNNING_CONTAINER = {
+	...NEW_CONTAINER,
+	Image: BUILD_IMAGE,
+	ImageID: 'sha256:build',
+	State: 'running',
+	Ports: [ { PublicPort: 12345 } ],
+};
+
 type LocalImage = {
 	Id: string;
 	RepoTags: string[];
@@ -47,6 +59,11 @@ describe( 'image-runner middleware', () => {
 	const createContainer = vi.fn();
 	const pull = vi.fn();
 	const followProgress = vi.fn();
+	const fetchImpl = vi.fn();
+	const proxy = vi.fn( ( _req, res ) => res.end( 'proxied' ) );
+	const start = vi.fn( async () => { containers = [ RUNNING_CONTAINER ]; } );
+	const stop = vi.fn();
+	const remove = vi.fn( async () => { containers = []; } );
 
 	// Loads the modules against a mocked Docker daemon holding `localImages`.
 	async function loadModules( { refreshed = true } = {} ) {
@@ -59,6 +76,7 @@ describe( 'image-runner middleware', () => {
 					pull,
 					modem: { followProgress },
 					createContainer,
+					getContainer: ( id: string ) => ( { id, start, stop, remove } ),
 					getImage: ( id: string ) => ( {
 						inspect: () => inspect( id ),
 						tag: ( options: { repo: string; tag: string } ) => tag( id, options ),
@@ -74,6 +92,7 @@ describe( 'image-runner middleware', () => {
 			await api.refreshRemoteBranches();
 		}
 		return {
+			api,
 			...( await import( '../src/image-runner' ) ),
 			...( await import( '../src/error' ) ),
 		};
@@ -96,9 +115,52 @@ describe( 'image-runner middleware', () => {
 		} );
 	}
 
+	async function requestContainer( middleware: express.RequestHandler, accept: string, path = '/' ) {
+		const hostname = '127.0.0.1';
+		const server = express().use( middleware ).listen( 0, hostname );
+		try {
+			await new Promise< void >( ( resolve, reject ) => {
+				server.once( 'listening', resolve ).once( 'error', reject );
+			} );
+			const { port } = server.address() as AddressInfo;
+			const headers = { host: CONTAINER_HOST, accept };
+			return await new Promise< { status: number; headers: IncomingHttpHeaders; body: string } >(
+				( resolve, reject ) => {
+					httpGet( { hostname, port, path, headers, signal: AbortSignal.timeout( 1000 ) }, res => {
+						let body = '';
+						res.setEncoding( 'utf8' );
+						res.on( 'data', chunk => ( body += chunk ) );
+						res.on( 'error', reject );
+						res.on( 'end', () => resolve( { status: res.statusCode, headers: res.headers, body } ) );
+					} ).on( 'error', reject );
+				}
+			);
+		} finally {
+			server.closeAllConnections();
+			server.close();
+		}
+	}
+
+	function setupRunningImage() {
+		localImages = [ {
+			Id: RUNNING_CONTAINER.ImageID,
+			RepoTags: [ BUILD_IMAGE ],
+			Labels: VALID_LABELS,
+			Created: 100,
+			sha: SHA,
+		} ];
+		containers = [ RUNNING_CONTAINER ];
+	}
+
 	beforeEach( () => {
 		vi.resetModules();
 		vi.clearAllMocks();
+		vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', undefined );
+		fetchImpl.mockReset().mockImplementation( () => new Promise( () => {} ) );
+		vi.stubGlobal( 'fetch', fetchImpl );
+		vi.doMock( 'http-proxy', () => ( {
+			default: { createProxyServer: () => ( { web: proxy } ) },
+		} ) );
 
 		containers = [];
 		localImages = [];
@@ -124,11 +186,11 @@ describe( 'image-runner middleware', () => {
 		} );
 
 		vi.doMock( 'get-port', () => ( { default: vi.fn().mockResolvedValue( 12345 ) } ) );
-		vi.doMock( '../src/builder', () => ( { pendingHashes: new Set() } ) );
+		vi.doMock( '../src/builder', () => ( { pendingHashes: new Set(), buildQueue: [] } ) );
 		vi.doMock( '../src/logger', () => ( {
 			l: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 		} ) );
-		vi.doMock( '../src/stats', () => ( { timing: vi.fn() } ) );
+		vi.doMock( '../src/stats', () => ( { increment: vi.fn(), timing: vi.fn() } ) );
 
 		git = mockGit();
 		git.landOnTrunk( OLD_TRUNK, 72 );
@@ -139,6 +201,94 @@ describe( 'image-runner middleware', () => {
 		git.push( 'feature', SHA );
 		git.clone.add( SUPERSEDED_SHA );
 		git.push( 'trunk', OTHER_SHA, HOURS_OVER_MAX_AGE );
+	} );
+
+	afterEach( () => {
+		vi.unstubAllEnvs();
+		vi.unstubAllGlobals();
+	} );
+
+	test( 'serves the loading page for an unhealthy registry container', async () => {
+		setupRunningImage();
+		const { middleware } = await loadModules();
+
+		const response = await requestContainer( middleware, 'text/html', '/?keep=1' );
+
+		expect( response.status ).toBe( 200 );
+		expect( response.body ).toContain( 'Starting container' );
+		expect( response.headers[ 'content-type' ] ).toMatch( /^text\/html/ );
+		expect( response.headers.refresh ).toBeUndefined();
+		expect( proxy ).not.toHaveBeenCalled();
+		expect( fetchImpl.mock.calls[ 0 ][ 0 ] ).toBe( 'http://127.0.0.1:12345/health' );
+	} );
+
+	test( 'returns a plain 503 with Retry-After for an unhealthy registry container', async () => {
+		setupRunningImage();
+		const { middleware } = await loadModules();
+
+		const response = await requestContainer( middleware, '*/*' );
+
+		expect( response.status ).toBe( 503 );
+		expect( response.headers[ 'retry-after' ] ).toBe( '2' );
+		expect( response.headers[ 'content-type' ] ).toMatch( /^text\/plain/ );
+		expect( response.body ).toBe( 'Container not ready' );
+		expect( proxy ).not.toHaveBeenCalled();
+	} );
+
+	test( 'proxies a registry container after its probe succeeds', async () => {
+		setupRunningImage();
+		fetchImpl.mockResolvedValue( { status: 200 } );
+		const { api, middleware } = await loadModules();
+		await vi.waitFor( () => expect( api.state.healthyContainers.has( RUNNING_CONTAINER.Id ) ).toBe( true ) );
+
+		const response = await requestContainer( middleware, '*/*' );
+
+		expect( response.body ).toBe( 'proxied' );
+		expect( proxy ).toHaveBeenCalledOnce();
+	} );
+
+	test( 'proxies an unhealthy registry container when the gate is disabled', async () => {
+		vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', 'false' );
+		setupRunningImage();
+		const { middleware } = await loadModules();
+
+		const response = await requestContainer( middleware, '*/*' );
+
+		expect( response.body ).toBe( 'proxied' );
+		expect( proxy ).toHaveBeenCalledOnce();
+		expect( fetchImpl ).toHaveBeenCalledOnce();
+	} );
+
+	test( 'does not probe an unlabeled container even with the local image prefix', async () => {
+		containers = [ { ...RUNNING_CONTAINER, Image: `dserve-wpcalypso:${ SHA }`, Labels: {} } ];
+
+		await loadModules();
+
+		expect( fetchImpl ).not.toHaveBeenCalled();
+	} );
+
+	test( 'revives a dormant registry container before applying the gate', async () => {
+		setupRunningImage();
+		containers = [ { ...RUNNING_CONTAINER, State: 'created' } ];
+		const { middleware } = await loadModules();
+
+		const response = await requestContainer( middleware, '*/*' );
+
+		expect( start ).toHaveBeenCalledOnce();
+		expect( fetchImpl ).toHaveBeenCalledOnce();
+		expect( response.status ).toBe( 503 );
+		expect( proxy ).not.toHaveBeenCalled();
+	} );
+
+	test( 'deletes an unready container before checking image eligibility or readiness', async () => {
+		containers = [ RUNNING_CONTAINER ];
+		const { middleware } = await loadModules();
+
+		const response = await requestContainer( middleware, '*/*', '/?delete' );
+
+		expect( response.body ).toBe( 'Container happy_turing deleted' );
+		expect( remove ).toHaveBeenCalledOnce();
+		expect( proxy ).not.toHaveBeenCalled();
 	} );
 
 	// Calypso e2e loads `?image=<repo>:build-N`; a push during the run must not break it.
@@ -290,6 +440,7 @@ describe( 'image-runner middleware', () => {
 	] )(
 		'%s the container of a superseded commit built %s the grace period',
 		async ( _verb, _when, created, expectedError ) => {
+			vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', 'false' );
 			localImages = [
 				{
 					Id: 'sha256:build',

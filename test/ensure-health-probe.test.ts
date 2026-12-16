@@ -83,7 +83,7 @@ describe( 'ensureHealthProbeFor', () => {
 		expect( pollUntilHealthy ).not.toHaveBeenCalled();
 	} );
 
-	test( 'skips containers whose image is not a dserve image', async () => {
+	test( 'skips containers without the dserve environment label', async () => {
 		const { ensureHealthProbeFor, state } = await import( '../src/api' );
 		state.containers = new Map();
 		state.healthyContainers = new Set();

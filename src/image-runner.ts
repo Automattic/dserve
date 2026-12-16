@@ -14,11 +14,13 @@ import {
 	createContainer,
 	getContainerName,
 	isServableImage,
+	isReadyContainer,
 	isValidImage,
 	refreshLocalImages,
 	tagLocalCommitImage,
 } from './api';
 import { config } from './config';
+import { respondNotReady } from './not-ready';
 import { l } from './logger';
 import dockerParseImage from 'docker-parse-image';
 import {ImageNotBranchHead, ImageNotFound, InvalidImage, InvalidRegistry} from './error';
@@ -144,7 +146,7 @@ async function loadImage( req: express.Request, res: express.Response ) {
 }
 
 /**
- * Gets a container name from the subdmain, starts it if necessary and proxies all requests to it.
+ * Starts the named container if needed and proxies once ready.
  */
 async function startAndProxyRequestsToContainer( req: express.Request, res: express.Response ) {
 	const containerName: ContainerName = getContainerNameFromSubdomain( req.headers.host );
@@ -172,6 +174,11 @@ async function startAndProxyRequestsToContainer( req: express.Request, res: expr
 
 	if ( container.State !== 'running' ) {
 		container = await reviveContainer( container );
+	}
+
+	if ( ! isReadyContainer( container ) ) {
+		respondNotReady( req, res );
+		return;
 	}
 
 	await proxyRequestToContainer( req, res, container );
