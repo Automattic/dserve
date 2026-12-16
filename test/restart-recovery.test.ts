@@ -93,6 +93,25 @@ describe( 'dserve restart recovery', () => {
 		);
 	} );
 
+	test( 'aborts an in-flight poll when Docker drops the container from the listing', async () => {
+		vi.useFakeTimers();
+		fetchImpl.mockResolvedValue( { status: 503 } );
+		const { ensureHealthProbeFor, refreshContainers, state } = await import( '../src/api' );
+		state.containers.set( container.Id, container );
+		const probe = ensureHealthProbeFor( container );
+		expect( fetchImpl ).toHaveBeenCalledTimes( 1 );
+
+		listContainers.mockResolvedValueOnce( [] );
+		await refreshContainers();
+		await vi.runAllTimersAsync();
+		await probe;
+
+		expect( increment ).toHaveBeenCalledWith( 'health.probe.aborted' );
+		expect( state.healthyContainers.has( container.Id ) ).toBe( false );
+		expect( state.probingContainers.has( container.Id ) ).toBe( false );
+		expect( fetchImpl ).toHaveBeenCalledTimes( 1 );
+	} );
+
 	test( 'fails open at the probe ceiling and logs the registry image', async () => {
 		vi.useFakeTimers();
 		fetchImpl.mockResolvedValue( { status: 503 } );
@@ -111,6 +130,32 @@ describe( 'dserve restart recovery', () => {
 			{ containerId: container.Id, image, freePort: 54321 },
 			'Container /health did not return 200 before ceiling; failing open'
 		);
+	} );
+
+	test( 'logs the commit hash of a local image at the probe ceiling', async () => {
+		vi.useFakeTimers();
+		fetchImpl.mockResolvedValue( { status: 503 } );
+		const sha = 'abc123';
+		listContainers.mockResolvedValueOnce( [ { ...container, Image: `dserve-wpcalypso:${ sha }` } ] );
+		const { refreshContainers } = await import( '../src/api' );
+		await refreshContainers();
+		await vi.advanceTimersByTimeAsync( 29_999 );
+		await vi.advanceTimersByTimeAsync( 1 );
+
+		expect( warn ).toHaveBeenCalledWith(
+			{ containerId: container.Id, commitHash: sha, freePort: 54321 },
+			'Container /health did not return 200 before ceiling; failing open'
+		);
+	} );
+
+	test( 'prunes healthy ids no longer listed by refreshContainers', async () => {
+		const { refreshContainers, state } = await import( '../src/api' );
+		state.healthyContainers = new Set( [ 'gone' ] );
+		listContainers.mockResolvedValueOnce( [] );
+
+		await refreshContainers();
+
+		expect( state.healthyContainers.has( 'gone' ) ).toBe( false );
 	} );
 
 	test( 'keeps one poll loop across a transiently empty listing', async () => {

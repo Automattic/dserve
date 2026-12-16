@@ -468,13 +468,21 @@ describe( 'image-runner middleware', () => {
 	} );
 
 	test.each( [
-		[ 'refuses', 'before', 100, IMAGE_REFUSED ],
+		[ 'refuses', 'before', 100, 'created', IMAGE_REFUSED ],
 		// Served: reaches the proxy step, which fails on the portless container.
-		[ 'serves', 'within', hoursAgo( 2 ), 'Could not find port for container happy_turing' ],
+		[
+			'serves',
+			'within',
+			hoursAgo( 2 ),
+			'running',
+			'Could not find port for container happy_turing',
+		],
 	] )(
 		'%s the container of a superseded commit built %s the grace period',
-		async ( _verb, _when, created, expectedError ) => {
-			vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', 'false' );
+		async ( _verb, _when, created, state, expectedError ) => {
+			if ( _verb === 'serves' ) {
+				vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', 'false' );
+			}
 			localImages = [
 				{
 					Id: 'sha256:build',
@@ -489,7 +497,7 @@ describe( 'image-runner middleware', () => {
 					...NEW_CONTAINER,
 					Image: BUILD_IMAGE,
 					ImageID: 'sha256:build',
-					State: 'running',
+					State: state,
 					Ports: [],
 				},
 			];
@@ -498,6 +506,9 @@ describe( 'image-runner middleware', () => {
 			const result = await request( middleware, undefined, 'container-happy-turing.calypso.live' );
 
 			expect( result.error.message ).toBe( expectedError );
+			if ( _verb === 'refuses' ) {
+				expect( start ).not.toHaveBeenCalled();
+			}
 		}
 	);
 
