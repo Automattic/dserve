@@ -1,6 +1,8 @@
+const HTTP_OK = 200;
+
 export type HealthFetchImpl = (
 	url: string,
-	init?: { signal?: AbortSignal }
+	init?: { signal?: AbortSignal; redirect?: RequestRedirect }
 ) => Promise< { status: number } >;
 
 export type ProbeOptions = {
@@ -17,8 +19,9 @@ export async function probeContainerHealth(
 	try {
 		const response = await options.fetchImpl( url, {
 			signal: AbortSignal.timeout( options.timeoutMs ),
+			redirect: 'manual',
 		} );
-		return response.status === 200;
+		return response.status === HTTP_OK;
 	} catch ( err ) {
 		return false;
 	}

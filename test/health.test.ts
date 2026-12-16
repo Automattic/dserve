@@ -44,6 +44,35 @@ describe( 'probeContainerHealth', () => {
 		expect( result ).toBe( false );
 	} );
 
+	test( 'rejects a redirect without contacting its target', async () => {
+		const targetRequest = vi.fn( ( _req, res ) => res.end( 'OK' ) );
+		const target = http.createServer( targetRequest );
+		await new Promise< void >( resolve => target.listen( 0, '127.0.0.1', resolve ) );
+		const targetPort = ( target.address() as AddressInfo ).port;
+		const server = http.createServer( ( _req, res ) => {
+			res.writeHead( 302, { Location: `http://127.0.0.1:${ targetPort }/redirected` } );
+			res.end();
+		} );
+
+		try {
+			await new Promise< void >( resolve => server.listen( 0, '127.0.0.1', resolve ) );
+			const { port } = server.address() as AddressInfo;
+			const result = await probeContainerHealth( port, {
+				fetchImpl: fetch,
+				healthPath: '/health',
+				timeoutMs: 1000,
+			} );
+
+			expect.soft( result ).toBe( false );
+			expect( targetRequest ).not.toHaveBeenCalled();
+		} finally {
+			server.closeAllConnections();
+			server.close();
+			target.closeAllConnections();
+			target.close();
+		}
+	} );
+
 	test( 'returns false when the server does not answer within timeoutMs', async () => {
 		// Accepts the connection and never answers, as a hung container app does.
 		const server = http.createServer( () => {} );
