@@ -1,6 +1,6 @@
 export type HealthFetchImpl = (
 	url: string,
-	init?: { timeout?: number }
+	init?: { signal?: AbortSignal }
 ) => Promise< { status: number } >;
 
 export type ProbeOptions = {
@@ -15,7 +15,9 @@ export async function probeContainerHealth(
 ): Promise< boolean > {
 	const url = `http://127.0.0.1:${ port }${ options.healthPath }`;
 	try {
-		const response = await options.fetchImpl( url, { timeout: options.timeoutMs } );
+		const response = await options.fetchImpl( url, {
+			signal: AbortSignal.timeout( options.timeoutMs ),
+		} );
 		return response.status === 200;
 	} catch ( err ) {
 		return false;

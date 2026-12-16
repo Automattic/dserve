@@ -1,3 +1,5 @@
+import http from 'http';
+import { AddressInfo } from 'net';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { pollUntilHealthy, probeContainerHealth } from '../src/health';
@@ -40,6 +42,26 @@ describe( 'probeContainerHealth', () => {
 		} );
 
 		expect( result ).toBe( false );
+	} );
+
+	test( 'returns false when the server does not answer within timeoutMs', async () => {
+		// Accepts the connection and never answers, as a hung container app does.
+		const server = http.createServer( () => {} );
+		await new Promise< void >( resolve => server.listen( 0, '127.0.0.1', resolve ) );
+		const { port } = server.address() as AddressInfo;
+
+		try {
+			const result = await probeContainerHealth( port, {
+				fetchImpl: fetch,
+				healthPath: '/health',
+				timeoutMs: 50,
+			} );
+
+			expect( result ).toBe( false );
+		} finally {
+			server.closeAllConnections();
+			server.close();
+		}
 	} );
 } );
 

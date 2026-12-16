@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from 'vitest';
 
 describe( 'dserve restart recovery', () => {
 	let fetchImpl: Mock;
@@ -8,9 +8,9 @@ describe( 'dserve restart recovery', () => {
 
 		fetchImpl = vi.fn().mockResolvedValue( { status: 200 } );
 
-		// node-fetch is called by ensureHealthProbeFor → pollUntilHealthy. Stub it so
+		// Global fetch is called by ensureHealthProbeFor → pollUntilHealthy. Stub it so
 		// tests can control probe responses without real network calls.
-		vi.doMock( 'node-fetch', () => ( { default: fetchImpl } ) );
+		vi.stubGlobal( 'fetch', fetchImpl );
 
 		vi.doMock( '../src/builder', () => ( {
 			pendingHashes: new Set(),
@@ -23,6 +23,10 @@ describe( 'dserve restart recovery', () => {
 				error: vi.fn(),
 			},
 		} ) );
+	} );
+
+	afterEach( () => {
+		vi.unstubAllGlobals();
 	} );
 
 	test( 'a running container discovered via refresh (not startContainer) eventually becomes healthy', async () => {

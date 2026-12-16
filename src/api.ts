@@ -4,7 +4,6 @@ import http from 'http';
 import https from 'https';
 import getPort from 'get-port';
 import path from 'path';
-import fetch from 'node-fetch';
 import { ContainerInfo } from 'dockerode';
 
 import { config, envContainerConfig } from './config';
@@ -392,7 +391,7 @@ function firePollLoop(
 
 	return pollUntilHealthy( {
 		port,
-		fetchImpl: fetch as any,
+		fetchImpl: fetch,
 		healthPath: config.build.healthPath,
 		intervalMs: config.build.healthProbeIntervalMs,
 		ceilingMs: config.build.healthProbeCeilingMs,
