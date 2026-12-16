@@ -92,6 +92,35 @@ describe( 'probeContainerHealth', () => {
 			server.close();
 		}
 	} );
+
+	test( 'times out each probe after probeTimeoutMs, not the ceiling', async () => {
+		// The first request hangs, as a booting app's can; later ones answer 200.
+		let requests = 0;
+		const server = http.createServer( ( _req, res ) => {
+			requests++;
+			if ( requests > 1 ) {
+				res.end();
+			}
+		} );
+		await new Promise< void >( resolve => server.listen( 0, '127.0.0.1', resolve ) );
+		const { port } = server.address() as AddressInfo;
+
+		try {
+			const outcome = await pollUntilHealthy( {
+				port,
+				fetchImpl: fetch,
+				healthPath: '/health',
+				intervalMs: 1,
+				ceilingMs: 500,
+				probeTimeoutMs: 50,
+			} );
+
+			expect( outcome ).toBe( 'healthy' );
+		} finally {
+			server.closeAllConnections();
+			server.close();
+		}
+	} );
 } );
 
 describe( 'pollUntilHealthy', () => {

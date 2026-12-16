@@ -148,14 +148,16 @@ describe( 'dserve restart recovery', () => {
 		);
 	} );
 
-	test( 'prunes healthy ids no longer listed by refreshContainers', async () => {
+	test( 'prunes unlisted healthy ids and keeps listed ones on refreshContainers', async () => {
 		const { refreshContainers, state } = await import( '../src/api' );
-		state.healthyContainers = new Set( [ 'gone' ] );
-		listContainers.mockResolvedValueOnce( [] );
+		state.healthyContainers = new Set( [ 'gone', container.Id ] );
+		listContainers.mockResolvedValueOnce( [ container ] );
 
 		await refreshContainers();
 
 		expect( state.healthyContainers.has( 'gone' ) ).toBe( false );
+		expect( state.healthyContainers.has( container.Id ) ).toBe( true );
+		expect( fetchImpl ).not.toHaveBeenCalled();
 	} );
 
 	test( 'keeps one poll loop across a transiently empty listing', async () => {

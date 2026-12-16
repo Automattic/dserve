@@ -8,6 +8,7 @@ describe( 'DSERVE_HEALTH_GATE_ENABLED', () => {
 		[ 'true', true ],
 		[ 'False', true ],
 		[ 'false', false ],
+		[ '0', true ],
 	] )( 'reads %s at import (gate enabled: %s)', async ( value, enabled ) => {
 		vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', value );
 		vi.resetModules();
