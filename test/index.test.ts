@@ -70,6 +70,7 @@ describe( 'calypso server', () => {
 			buildQueue: [],
 			isBuildInProgress: vi.fn().mockResolvedValue( false ),
 			didBuildFail: vi.fn().mockReturnValue( false ),
+			addToBuildQueue: vi.fn(),
 		} ) );
 		vi.doMock( '../src/logger', () => ( {
 			l: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -161,5 +162,14 @@ describe( 'calypso server', () => {
 		api.markContainerHealthy( container.Id );
 
 		expect( ( await get( '/status', HEAD, '*/*', 'jetpack' ) ).body ).toBe( 'NotBuilt' );
+	} );
+
+	test( 'does not treat another env\'s container as running for this env', async () => {
+		api.state.containers.set( container.Id, container );
+
+		const response = await get( '/', HEAD, '*/*', 'jetpack' );
+
+		expect( response.status ).toBe( 200 );
+		expect( response.body ).toContain( 'Starting build now' );
 	} );
 } );
