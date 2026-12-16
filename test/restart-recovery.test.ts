@@ -93,6 +93,26 @@ describe( 'dserve restart recovery', () => {
 		);
 	} );
 
+	test( 'fails open at the probe ceiling and logs the registry image', async () => {
+		vi.useFakeTimers();
+		fetchImpl.mockResolvedValue( { status: 503 } );
+		const image = 'registry.a8c.com/calypso/app:build-208013';
+		listContainers.mockResolvedValueOnce( [ { ...container, Image: image } ] );
+		const { refreshContainers, state } = await import( '../src/api' );
+
+		await refreshContainers();
+		await vi.advanceTimersByTimeAsync( 29_999 );
+		expect( state.healthyContainers.has( container.Id ) ).toBe( false );
+		await vi.advanceTimersByTimeAsync( 1 );
+
+		expect( state.healthyContainers.has( container.Id ) ).toBe( true );
+		expect( increment ).toHaveBeenCalledWith( 'health.probe.fail_open' );
+		expect( warn ).toHaveBeenCalledWith(
+			{ containerId: container.Id, image, freePort: 54321 },
+			'Container /health did not return 200 before ceiling; failing open'
+		);
+	} );
+
 	test( 'keeps one poll loop across a transiently empty listing', async () => {
 		vi.useFakeTimers();
 		fetchImpl.mockResolvedValueOnce( { status: 503 } );
