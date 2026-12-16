@@ -178,11 +178,11 @@ calypsoServer.use( determineCommitHash );
 calypsoServer.use( determineEnvironment );
 
 calypsoServer.get( '/status', async ( req: express.Request, res: express.Response ) => {
-	const commitHash = req.session.commitHash;
+	const { commitHash, runEnv } = req.session;
 	let status;
-	if ( isContainerReadyToServe( commitHash ) ) {
+	if ( isContainerReadyToServe( commitHash, runEnv ) ) {
 		status = 'Ready';
-	} else if ( isContainerRunning( commitHash ) ) {
+	} else if ( isContainerRunning( commitHash, runEnv ) ) {
 		status = 'Starting';
 	} else if ( didBuildFail( commitHash ) ) {
 		status = 'FAIL';

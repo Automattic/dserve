@@ -31,11 +31,12 @@ describe( 'calypso server', () => {
 		Mounts: [],
 	};
 
-	function get( path: string, commitHash = HEAD, accept = '*/*' ) {
+	function get( path: string, commitHash = HEAD, accept = '*/*', env?: string ) {
 		return new Promise< { status: number; headers: IncomingHttpHeaders; body: string } >(
 			( resolve, reject ) => {
 				const { port } = server.address() as AddressInfo;
-				const headers = { host: `hash-${ commitHash }.calypso.live`, accept };
+				const host = env ? `${ env }-hash-${ commitHash }.calypso.live` : `hash-${ commitHash }.calypso.live`;
+				const headers = { host, accept };
 				const request = httpRequest( { port, path, headers }, res => {
 					let body = '';
 					res.setEncoding( 'utf8' );
@@ -136,5 +137,21 @@ describe( 'calypso server', () => {
 		expect( ( await get( '/status' ) ).body ).toBe( 'Starting' );
 		api.markContainerHealthy( container.Id );
 		expect( ( await get( '/status' ) ).body ).toBe( 'Ready' );
+	} );
+
+	test( 'serves each environment from its own container', async () => {
+		const jetpack = {
+			...container,
+			Id: 'jetpack-container',
+			Labels: { calypsoEnvironment: 'jetpack' },
+		};
+		api.state.containers.set( container.Id, container );
+		api.state.containers.set( jetpack.Id, jetpack );
+		api.markContainerHealthy( container.Id );
+
+		expect( ( await get( '/status' ) ).body ).toBe( 'Ready' );
+		expect( ( await get( '/status', HEAD, '*/*', 'jetpack' ) ).body ).toBe( 'Starting' );
+		expect( ( await get( '/' ) ).body ).toBe( 'proxied' );
+		expect( ( await get( '/', HEAD, '*/*', 'jetpack' ) ).body ).toBe( 'Container not ready' );
 	} );
 } );
