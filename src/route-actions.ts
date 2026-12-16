@@ -1,11 +1,8 @@
 export type RouteFacts = {
-	commitHash: string;
-	runEnv: string;
 	hasLocally: boolean;
 	isCurrentlyBuilding: boolean;
 	isRunning: boolean;
 	isHealthy: boolean;
-	didFail: boolean;
 	shouldReset: boolean;
 };
 

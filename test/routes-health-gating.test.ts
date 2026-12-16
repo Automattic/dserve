@@ -4,13 +4,10 @@ import { decideRouteAction } from '../src/route-actions';
 
 describe( 'decideRouteAction', () => {
 	const baseFacts = {
-		commitHash: 'feedface',
-		runEnv: 'calypso',
 		hasLocally: true,
 		isCurrentlyBuilding: false,
 		isRunning: true,
 		isHealthy: true,
-		didFail: false,
 		shouldReset: false,
 	};
 

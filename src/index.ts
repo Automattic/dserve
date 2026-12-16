@@ -206,13 +206,10 @@ calypsoServer.get( '*', async ( req: express.Request, res: express.Response ) =>
 	const shouldReset = Boolean( req.query.reset );
 
 	const action = decideRouteAction( {
-		commitHash,
-		runEnv: runEnv || '',
 		hasLocally,
 		isCurrentlyBuilding,
 		isRunning,
 		isHealthy,
-		didFail: didBuildFail( commitHash ),
 		shouldReset,
 	} );
 
