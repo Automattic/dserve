@@ -1,5 +1,6 @@
 import Dockerode from 'dockerode';
 import { DockerRepository, RunEnv } from './api';
+import { ONE_SECOND } from './constants';
 
 type Readonly< T > = { readonly [ P in keyof T ]: T[ P ] };
 type AppConfig = Readonly< {
@@ -18,6 +19,11 @@ type BuildConfig = Readonly< {
 	exposedPort: number;
 	logFilename: string;
 	tagPrefix: string;
+	healthPath: string;
+	healthProbeIntervalMs: number;
+	healthProbeTimeoutMs: number;
+	healthProbeCeilingMs: number;
+	healthGateEnabled: boolean;
 } >;
 
 type RepoConfig = Readonly< {
@@ -36,6 +42,11 @@ export const config: AppConfig = {
 		exposedPort: 3000,
 		logFilename: 'dserve-build-log.txt',
 		tagPrefix: 'dserve-wpcalypso',
+		healthPath: '/health',
+		healthProbeIntervalMs: 500,
+		healthProbeTimeoutMs: ONE_SECOND,
+		healthProbeCeilingMs: 30000,
+		healthGateEnabled: process.env.DSERVE_HEALTH_GATE_ENABLED !== 'false',
 	},
 
 	repo: {

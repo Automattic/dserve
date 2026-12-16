@@ -1,6 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { config, envContainerConfig } from '../src/config';
+
+describe( 'DSERVE_HEALTH_GATE_ENABLED', () => {
+	it.each( [
+		[ undefined, true ],
+		[ 'true', true ],
+		[ 'False', true ],
+		[ 'false', false ],
+		[ '0', true ],
+	] )( 'reads %s at import (gate enabled: %s)', async ( value, enabled ) => {
+		vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', value );
+		vi.resetModules();
+		try {
+			const { config } = await import( '../src/config' );
+			expect( config.build.healthGateEnabled ).toBe( enabled );
+		} finally {
+			vi.unstubAllEnvs();
+			vi.resetModules();
+		}
+	} );
+} );
 
 describe( 'envContainerConfig', () => {
 	it.each( [

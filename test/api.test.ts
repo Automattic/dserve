@@ -1,11 +1,32 @@
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+vi.mock( '../src/health', () => ( {
+	pollUntilHealthy: vi.fn().mockResolvedValue( 'healthy' ),
+	probeContainerHealth: vi.fn(),
+} ) );
+
+vi.mock( '../src/logger', () => ( {
+	l: {
+		info: vi.fn(),
+		warn: vi.fn(),
+		error: vi.fn(),
+		child: vi.fn().mockReturnValue( {
+			info: vi.fn(),
+			warn: vi.fn(),
+			error: vi.fn(),
+		} ),
+	},
+	ringbuffer: { records: [] as any[] },
+} ) );
 
 import { CONTAINER_EXPIRY_TIME } from '../src/constants';
 
 import {
+	ensureHealthProbesForRunningContainers,
 	getBuildBackendFromBuilderVersion,
 	getExpiredContainers,
 	getImageName,
+	reconcileHealthyContainers,
 	state,
 } from '../src/api';
 
@@ -75,6 +96,87 @@ describe( 'api', () => {
 			state.containers.get( getImageName( '1' ) ).Created = Date.now() / 1000;
 
 			expect( getExpiredContainers() ).toEqual( [ state.containers.get( getImageName( '2' ) ) ] );
+		} );
+	} );
+
+	describe( 'refreshContainers healthyContainers cleanup', () => {
+		test( 'drops healthy ids that are no longer present in state.containers', () => {
+			state.containers = new Map( [
+				[ 'alive', { Id: 'alive', Image: 'dserve-wpcalypso:a' } ],
+			] as any );
+			state.healthyContainers = new Set( [ 'alive', 'ghost' ] );
+
+			reconcileHealthyContainers();
+
+			expect( Array.from( state.healthyContainers ) ).toEqual( [ 'alive' ] );
+		} );
+
+		test( 'is a no-op when every healthy id is still present', () => {
+			state.containers = new Map( [
+				[ 'a', { Id: 'a' } ],
+				[ 'b', { Id: 'b' } ],
+			] as any );
+			state.healthyContainers = new Set( [ 'a', 'b' ] );
+
+			reconcileHealthyContainers();
+
+			expect( Array.from( state.healthyContainers ).sort() ).toEqual( [ 'a', 'b' ] );
+		} );
+
+	} );
+
+	describe( 'ensureHealthProbesForRunningContainers', () => {
+		test( 'starts a probe for each running dserve container that is not yet healthy', () => {
+			state.containers = new Map( [
+				[
+					'cid-1',
+					{
+						Id: 'cid-1',
+						Image: 'dserve-wpcalypso:aaa',
+						State: 'running',
+						Ports: [ { PublicPort: 11111 } ],
+						Labels: { calypsoEnvironment: 'calypso' },
+					},
+				],
+				[
+					'cid-2',
+					{
+						Id: 'cid-2',
+						Image: 'dserve-wpcalypso:bbb',
+						State: 'running',
+						Ports: [ { PublicPort: 22222 } ],
+						Labels: { calypsoEnvironment: 'jetpack' },
+					},
+				],
+			] as any );
+			state.healthyContainers = new Set();
+			state.probingContainers = new Map();
+
+			ensureHealthProbesForRunningContainers();
+
+			expect( state.probingContainers.has( 'cid-1' ) ).toBe( true );
+			expect( state.probingContainers.has( 'cid-2' ) ).toBe( true );
+		} );
+
+		test( 'skips containers that are not in running state', () => {
+			state.containers = new Map( [
+				[
+					'cid-1',
+					{
+						Id: 'cid-1',
+						Image: 'dserve-wpcalypso:aaa',
+						State: 'exited',
+						Ports: [ { PublicPort: 11111 } ],
+						Labels: { calypsoEnvironment: 'calypso' },
+					},
+				],
+			] as any );
+			state.healthyContainers = new Set();
+			state.probingContainers = new Map();
+
+			ensureHealthProbesForRunningContainers();
+
+			expect( state.probingContainers.size ).toBe( 0 );
 		} );
 	} );
 } );

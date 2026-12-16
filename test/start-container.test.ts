@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 describe( 'startContainer', () => {
 	const listContainers = vi.fn();
 	const run = vi.fn();
+	const pollUntilHealthy = vi.fn();
+	const increment = vi.fn();
 
 	beforeEach( () => {
 		vi.resetModules();
@@ -38,7 +40,14 @@ describe( 'startContainer', () => {
 			},
 		} ) );
 		vi.doMock( '../src/stats', () => ( {
+			increment,
+			decrement: vi.fn(),
+			gauge: vi.fn(),
 			timing: vi.fn(),
+		} ) );
+		vi.doMock( '../src/health', () => ( {
+			pollUntilHealthy: pollUntilHealthy.mockResolvedValue( 'healthy' ),
+			probeContainerHealth: vi.fn(),
 		} ) );
 	} );
 
@@ -72,6 +81,44 @@ describe( 'startContainer', () => {
 			expect( run.mock.calls[ 0 ][ 3 ] ).not.toHaveProperty( 'PortBindings' );
 		} finally {
 			global.setTimeout = realSetTimeout;
+		}
+	} );
+
+	test( 'starts one probe for the new container', async () => {
+		vi.useFakeTimers();
+		pollUntilHealthy.mockRejectedValue( new Error( 'probe failed' ) );
+		try {
+			const { startContainer } = await import( '../src/api' );
+
+			const starting = startContainer( 'feedface', 'calypso' );
+			await vi.runAllTimersAsync();
+			await starting;
+
+			const started = increment.mock.calls.filter(
+				( [ metric ] ) => metric === 'health.probe.started'
+			);
+			expect( started ).toHaveLength( 1 );
+			expect( listContainers ).toHaveBeenCalledTimes( 1 );
+		} finally {
+			vi.useRealTimers();
+		}
+	} );
+
+	test( 'returns the newly started environment when the commit is already running elsewhere', async () => {
+		vi.useFakeTimers();
+		try {
+			const [ other ] = await listContainers();
+			const requested = { ...other, Id: 'jetpack-id', Labels: { calypsoEnvironment: 'jetpack' } };
+			listContainers.mockResolvedValue( [ other, requested ] );
+			const { startContainer } = await import( '../src/api' );
+
+			const starting = startContainer( 'feedface', 'jetpack' );
+			await vi.runAllTimersAsync();
+
+			expect( await starting ).toEqual( requested );
+			expect( listContainers ).toHaveBeenCalledWith( { all: true } );
+		} finally {
+			vi.useRealTimers();
 		}
 	} );
 } );

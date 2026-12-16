@@ -9,6 +9,7 @@ import { ContainerInfo } from 'dockerode';
 import { config, envContainerConfig } from './config';
 import { l } from './logger';
 import { pendingHashes } from './builder';
+import { pollUntilHealthy } from './health';
 import {
 	ensureRepoCloned,
 	fetchRemoteBranches,
@@ -21,7 +22,7 @@ import {
 } from './git';
 
 import { CONTAINER_EXPIRY_TIME, IMAGE_GRACE_PERIOD, ONE_HOUR, ONE_SECOND } from './constants';
-import { timing } from './stats';
+import { increment, timing } from './stats';
 import { ContainerError, ImageError } from './error';
 import { pathExists } from './file-utils';
 
@@ -29,6 +30,9 @@ type APIState = {
 	accesses: Map< ContainerName, number >;
 	branchHashes: Map< CommitHash, BranchName >;
 	containers: Map< string, Docker.ContainerInfo >;
+	healthyContainers: Set< string >;
+	// Id -> token of the loop probing it; a revive drops the entry, retiring the loop.
+	probingContainers: Map< string, symbol >;
 	localImages: Map< ImageName, Docker.ImageInfo >;
 	pullingImages: Map< ImageName, Promise< DockerodeStream > >;
 	remoteBranches: Map< BranchName, CommitHash >;
@@ -40,6 +44,8 @@ export const state: APIState = {
 	accesses: new Map(),
 	branchHashes: new Map(),
 	containers: new Map(),
+	healthyContainers: new Set(),
+	probingContainers: new Map(),
 	localImages: new Map(),
 	pullingImages: new Map(),
 	remoteBranches: new Map(),
@@ -372,6 +378,95 @@ export async function deleteImage( hash: CommitHash ) {
 		l.error( { err, commitHash: hash }, 'failed to remove image' );
 	}
 }
+
+function firePollLoop( container: ContainerInfo, port: number ): Promise< void > {
+	const containerId = container.Id;
+	const commitHash = extractCommitFromImage( container.Image );
+	const logContext = {
+		containerId,
+		freePort: port,
+		...( commitHash ? { commitHash } : { image: container.Image } ),
+	};
+
+	const token = Symbol( containerId );
+	state.probingContainers.set( containerId, token );
+	increment( 'health.probe.started' );
+
+	const isCurrent = () => state.probingContainers.get( containerId ) === token;
+	const cleanup = () => {
+		if ( isCurrent() ) {
+			state.probingContainers.delete( containerId );
+		}
+	};
+	const logAborted = () => {
+		increment( 'health.probe.aborted' );
+		l.info( logContext, 'Health probe aborted (container revived)' );
+	};
+
+	return pollUntilHealthy( {
+		port,
+		fetchImpl: fetch,
+		healthPath: config.build.healthPath,
+		intervalMs: config.build.healthProbeIntervalMs,
+		ceilingMs: config.build.healthProbeCeilingMs,
+		probeTimeoutMs: config.build.healthProbeTimeoutMs,
+		shouldAbort: () =>
+			! isCurrent() || state.containers.get( containerId )?.State !== 'running',
+	} )
+		.then(
+			outcome => {
+				const current = isCurrent();
+				cleanup();
+				if ( ! current ) {
+					logAborted();
+				} else if ( outcome === 'healthy' ) {
+					increment( 'health.probe.healthy' );
+					l.info( logContext, 'Container reported healthy' );
+					markContainerHealthy( containerId );
+				} else if ( outcome === 'ceiling-exceeded' ) {
+					increment( 'health.probe.fail_open' );
+					l.warn(
+						logContext,
+						'Container /health did not return 200 before ceiling; failing open'
+					);
+					markContainerHealthy( containerId );
+				} else {
+					increment( 'health.probe.aborted' );
+					l.info( logContext, 'Health probe aborted (container gone or stopped)' );
+				}
+			},
+			err => {
+				const current = isCurrent();
+				cleanup();
+				if ( ! current ) {
+					logAborted();
+					return;
+				}
+				increment( 'health.probe.error' );
+				l.error( { ...logContext, err }, 'Unexpected error in health probe loop' );
+			}
+		)
+		// Belt-and-suspenders: the .then handlers above catch both branches, so
+		// this chain is always fulfilled today. The terminal .catch guards against
+		// a future edit that reintroduces a throw inside a handler — otherwise
+		// every fire-and-forget caller would produce an unhandled rejection.
+		.catch( () => {} );
+}
+
+export function ensureHealthProbeFor( container: ContainerInfo ): Promise< void > {
+	const containerId = container.Id;
+
+	if ( state.healthyContainers.has( containerId ) ) return Promise.resolve();
+	if ( state.probingContainers.has( containerId ) ) return Promise.resolve();
+
+	if ( container.Labels?.calypsoEnvironment === undefined ) return Promise.resolve();
+
+	const port = container.Ports?.[ 0 ]?.PublicPort;
+	if ( ! port ) return Promise.resolve();
+
+	return firePollLoop( container, port );
+}
+
 export async function startContainer( commitHash: CommitHash, env: RunEnv ) {
 	//l.info( { commitHash }, `Request to start a container for ${ commitHash }` );
 	const image = getImageName( commitHash );
@@ -450,12 +545,12 @@ export async function startContainer( commitHash: CommitHash, env: RunEnv ) {
 			}, 5000 );
 		} );
 		return dockerPromise.then(
-			( { success, freePort } ) => {
+			( { freePort } ) => {
 				l.info(
 					{ image, freePort, commitHash },
 					`Successfully started container for ${ image } on ${ freePort }`
 				);
-				return refreshContainers().then( () => getRunningContainerForHash( commitHash ) );
+				return refreshContainers().then( () => getRunningContainerForHash( commitHash, env ) );
 			},
 			( { error, freePort } ) => {
 				l.error(
@@ -488,6 +583,8 @@ export async function refreshContainers() {
 	state.containers = new Map(
 		containers.map( container => [ container.Id, container ] as [ string, ContainerInfo ] )
 	);
+	reconcileHealthyContainers();
+	ensureHealthProbesForRunningContainers();
 }
 
 export function getRunningContainerForHash( hash: CommitHash, env?: RunEnv ): ContainerInfo | null {
@@ -502,6 +599,39 @@ export function getRunningContainerForHash( hash: CommitHash, env?: RunEnv ): Co
 
 export function isContainerRunning( hash: CommitHash, env?: RunEnv ): boolean {
 	return !! getRunningContainerForHash( hash, env );
+}
+
+export function markContainerHealthy( containerId: string ): void {
+	state.healthyContainers.add( containerId );
+}
+
+export function isReadyContainer( container: ContainerInfo ): boolean {
+	return ! config.build.healthGateEnabled || state.healthyContainers.has( container.Id );
+}
+
+export function isContainerReadyToServe( hash: CommitHash, env?: RunEnv ): boolean {
+	const container = getRunningContainerForHash( hash, env );
+	return !! container && isReadyContainer( container );
+}
+
+export function reconcileHealthyContainers(): void {
+	for ( const id of state.healthyContainers ) {
+		if ( ! state.containers.has( id ) ) {
+			state.healthyContainers.delete( id );
+		}
+	}
+}
+
+export function ensureHealthProbesForRunningContainers(): Promise< void > {
+	const promises: Promise< void >[] = [];
+	for ( const container of state.containers.values() ) {
+		if ( container.State !== 'running' ) {
+			continue;
+		}
+		promises.push( ensureHealthProbeFor( container ) );
+	}
+	// allSettled prevents rejection: refreshContainers neither awaits nor catches this.
+	return Promise.allSettled( promises ).then( (): void => undefined );
 }
 
 export function getPortForContainer( hash: CommitHash, env: RunEnv ): number | boolean {
@@ -1036,6 +1166,9 @@ export async function createContainer( imageName: ImageName, env: RunEnv ) {
 export async function reviveContainer( containerInfo: ContainerInfo ) {
 	const containerName = getContainerName( containerInfo );
 	const container = docker.getContainer( containerInfo.Id );
+	state.healthyContainers.delete( containerInfo.Id );
+	// Removed before start so the refresh after start begins a fresh probe loop.
+	state.probingContainers.delete( containerInfo.Id );
 
 	// Try to start the container. Due concurrent requests the container
 	// maybe alredy be starting at this point anyway.

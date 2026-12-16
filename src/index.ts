@@ -13,11 +13,15 @@ import {
 	getPortForContainer,
 	startContainer,
 	isContainerRunning,
+	isContainerReadyToServe,
 	proxyRequestToHash as proxy,
 	deleteImage,
 	getLocalImages,
 	getBranchHashes,
+	touchCommit,
 } from './api';
+import { decideRouteAction } from './route-actions';
+import { respondNotReady } from './not-ready';
 
 import { ONE_MINUTE, ONE_SECOND, TEN_MINUTES } from './constants';
 
@@ -175,10 +179,12 @@ calypsoServer.use( determineCommitHash );
 calypsoServer.use( determineEnvironment );
 
 calypsoServer.get( '/status', async ( req: express.Request, res: express.Response ) => {
-	const commitHash = req.session.commitHash;
+	const { commitHash, runEnv } = req.session;
 	let status;
-	if ( isContainerRunning( commitHash ) ) {
+	if ( isContainerReadyToServe( commitHash, runEnv ) ) {
 		status = 'Ready';
+	} else if ( isContainerRunning( commitHash, runEnv ) ) {
+		status = 'Starting';
 	} else if ( didBuildFail( commitHash ) ) {
 		status = 'FAIL';
 	} else if ( await hasHashLocally( commitHash ) ) {
@@ -196,49 +202,62 @@ calypsoServer.get( '*', async ( req: express.Request, res: express.Response ) =>
 	const { commitHash, runEnv } = req.session;
 	const hasLocally = await hasHashLocally( commitHash );
 	const isCurrentlyBuilding = ! hasLocally && ( await isBuildInProgress( commitHash ) );
-	const needsToBuild = ! isCurrentlyBuilding && ! hasLocally;
-	const shouldStartContainer = hasLocally && ! isContainerRunning( commitHash, runEnv );
-	const shouldReset = req.query.reset;
+	const isRunning = isContainerRunning( commitHash, runEnv );
+	const isHealthy = isContainerReadyToServe( commitHash, runEnv );
+	const shouldReset = Boolean( req.query.reset );
 
-	if ( shouldReset ) {
-		l.info( { commitHash }, `Hard reset for ${ commitHash }` );
-		increment( 'hash_reset' );
-		await deleteImage( commitHash );
-		await cleanupBuildDir( commitHash );
-		const response = `hard reset hash: ${ commitHash } and loading it now...`;
-		res.set( 'Refresh', `5;url=${ req.path }` );
-		res.send( striptags( response ) );
-		return;
-	}
+	const action = decideRouteAction( {
+		hasLocally,
+		isCurrentlyBuilding,
+		isRunning,
+		isHealthy,
+		shouldReset,
+	} );
 
-	if ( isContainerRunning( commitHash, runEnv ) ) {
-		proxy( req, res );
-		return;
-	}
-
-	let buildLog;
-	let message;
-	if ( isCurrentlyBuilding ) {
-		buildLog = await readBuildLog( commitHash );
-	} else if ( needsToBuild ) {
-		message = 'Starting build now';
-		addToBuildQueue( commitHash );
-	} else if ( shouldStartContainer ) {
-		//message = 'Just started your hash, this page will restart automatically';
-		// TODO: fix race condition where multiple containers may be spun up
-		// within the same subsecond time period.
-		try {
-			await startContainer( commitHash, runEnv );
-			res.set( 'Refresh', `1;url=${ req.path }` );
-			res.send( striptags( 'build complete, loading now...' ) );
+	switch ( action.kind ) {
+		case 'reset': {
+			l.info( { commitHash }, `Hard reset for ${ commitHash }` );
+			increment( 'hash_reset' );
+			await deleteImage( commitHash );
+			await cleanupBuildDir( commitHash );
+			res.set( 'Refresh', `5;url=${ req.path }` );
+			res.send( striptags( `hard reset hash: ${ commitHash } and loading it now...` ) );
 			return;
-		} catch ( err ) {
-			message = 'Error starting that commit...';
-			l.error( { err }, 'Error starting commit' );
+		}
+		case 'proxy': {
+			proxy( req, res );
+			return;
+		}
+		case 'not-ready': {
+			touchCommit( commitHash, runEnv );
+			respondNotReady( req, res );
+			return;
+		}
+		case 'show-build-log': {
+			const buildLog = await readBuildLog( commitHash );
+			renderApp( { buildLog, startedServerAt } ).pipe( res );
+			return;
+		}
+		case 'enqueue-build': {
+			addToBuildQueue( commitHash );
+			renderApp( { message: 'Starting build now', startedServerAt } ).pipe( res );
+			return;
+		}
+		case 'start-container': {
+			try {
+				await startContainer( commitHash, runEnv );
+				res.set( 'Refresh', `1;url=${ req.path }` );
+				res.send( striptags( 'build complete, loading now...' ) );
+			} catch ( err ) {
+				l.error( { err }, 'Error starting commit' );
+				renderApp( {
+					message: 'Error starting that commit...',
+					startedServerAt,
+				} ).pipe( res );
+			}
+			return;
 		}
 	}
-
-	renderApp( { message, buildLog, startedServerAt } ).pipe( res );
 } );
 
 // log errors
