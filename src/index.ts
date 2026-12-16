@@ -18,6 +18,7 @@ import {
 	deleteImage,
 	getLocalImages,
 	getBranchHashes,
+	touchCommit,
 } from './api';
 import { decideRouteAction } from './route-actions';
 import { respondNotReady } from './not-ready';
@@ -228,6 +229,7 @@ calypsoServer.get( '*', async ( req: express.Request, res: express.Response ) =>
 			return;
 		}
 		case 'not-ready': {
+			touchCommit( commitHash, runEnv );
 			respondNotReady( req, res );
 			return;
 		}

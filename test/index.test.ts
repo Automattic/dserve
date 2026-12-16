@@ -118,6 +118,7 @@ describe( 'calypso server', () => {
 		expect( response.status ).toBe( 503 );
 		expect( response.headers[ 'retry-after' ] ).toBe( '2' );
 		expect( response.body ).toBe( 'Container not ready' );
+		expect( api.getContainerAccessTime( 'running_container' ) ).toBeDefined();
 		expect( proxy ).not.toHaveBeenCalled();
 	} );
 
