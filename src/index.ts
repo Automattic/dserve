@@ -232,7 +232,6 @@ calypsoServer.get( '*', async ( req: express.Request, res: express.Response ) =>
 			return;
 		}
 		case 'loading': {
-			res.set( 'Refresh', `2;url=${ req.path }` );
 			renderApp( { message: action.message, startedServerAt } ).pipe( res );
 			return;
 		}

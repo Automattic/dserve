@@ -1,4 +1,5 @@
-import { request as httpRequest, Server } from 'http';
+import { request as httpRequest, IncomingHttpHeaders, Server } from 'http';
+import type { ContainerInfo } from 'dockerode';
 import { AddressInfo } from 'net';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -12,23 +13,47 @@ const TRUNK_BASE_HOURS_AGO = 30;
 
 describe( 'calypso server', () => {
 	let server: Server;
+	let api: typeof import( '../src/api' );
+	const proxy = vi.fn( ( _req, res ) => res.end( 'proxied' ) );
+	const container: ContainerInfo = {
+		Id: 'running-container',
+		Image: `dserve-wpcalypso:${ HEAD }`,
+		Names: [ '/running_container' ],
+		ImageID: 'sha256:local-image',
+		State: 'running',
+		Status: 'Up',
+		Ports: [ { IP: '0.0.0.0', PrivatePort: 3000, PublicPort: 12345, Type: 'tcp' } ],
+		Labels: { calypsoEnvironment: 'calypso' },
+		Command: 'node server.js',
+		Created: Math.floor( Date.now() / 1000 ),
+		HostConfig: { NetworkMode: 'bridge' },
+		NetworkSettings: { Networks: {} },
+		Mounts: [],
+	};
 
-	// Requests `path` for `commitHash`, resolving with the response status code.
-	function get( path: string, commitHash: string ) {
-		return new Promise< number >( ( resolve, reject ) => {
-			const { port } = server.address() as AddressInfo;
-			const headers = { host: `hash-${ commitHash }.calypso.live` };
-			httpRequest( { port, path, headers }, res => {
-				res.resume();
-				resolve( res.statusCode );
-			} )
-				.on( 'error', reject )
-				.end();
-		} );
+	function get( path: string, commitHash = HEAD, accept = '*/*' ) {
+		return new Promise< { status: number; headers: IncomingHttpHeaders; body: string } >(
+			( resolve, reject ) => {
+				const { port } = server.address() as AddressInfo;
+				const headers = { host: `hash-${ commitHash }.calypso.live`, accept };
+				const request = httpRequest( { port, path, headers }, res => {
+					let body = '';
+					res.setEncoding( 'utf8' );
+					res.on( 'data', chunk => ( body += chunk ) );
+					res.on( 'error', reject );
+					res.on( 'end', () => resolve( { status: res.statusCode, headers: res.headers, body } ) );
+				} );
+				request.on( 'error', reject );
+				request.setTimeout( 1000, () => request.destroy( new Error( 'No response' ) ) );
+				request.end();
+			}
+		);
 	}
 
 	beforeEach( async () => {
 		vi.resetModules();
+		vi.clearAllMocks();
+		vi.stubEnv( 'DSERVE_HEALTH_GATE_ENABLED', undefined );
 		const git = mockGit();
 		git.landOnTrunk( TRUNK_BASE, TRUNK_BASE_HOURS_AGO );
 		git.push( 'feature', SUPERSEDED );
@@ -36,26 +61,80 @@ describe( 'calypso server', () => {
 		git.push( 'feature', HEAD );
 
 		vi.doMock( 'dockerode', () => ( { default: vi.fn( function() {} ) } ) );
-		// Handlers past the commit gate use the builder: reaching them fails the request.
-		vi.doMock( '../src/builder', () => ( { pendingHashes: new Set() } ) );
+		vi.doMock( 'http-proxy', () => ( {
+			default: { createProxyServer: () => ( { web: proxy } ) },
+		} ) );
+		vi.doMock( '../src/builder', () => ( {
+			pendingHashes: new Set(),
+			buildQueue: [],
+			isBuildInProgress: vi.fn().mockResolvedValue( false ),
+			didBuildFail: vi.fn().mockReturnValue( false ),
+		} ) );
 		vi.doMock( '../src/logger', () => ( {
 			l: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 			ringbuffer: { records: [] },
 		} ) );
 		vi.doMock( '../src/stats', () => ( { increment: vi.fn(), timing: vi.fn() } ) );
 
+		api = await import( '../src/api' );
 		const { calypsoServer } = await import( '../src/index' );
 		await new Promise< void >( resolve => {
 			server = calypsoServer.listen( 0, resolve );
 		} );
 	} );
 
-	afterEach(
-		() => new Promise( resolve => ( server ? server.close( resolve ) : resolve( undefined ) ) )
-	);
+	afterEach( async () => {
+		vi.unstubAllEnvs();
+		if ( server ) {
+			await new Promise< void >( ( resolve, reject ) => {
+				server.close( error => ( error ? reject( error ) : resolve() ) );
+			} );
+		}
+	} );
 
 	// Route handlers trust the session commit: the gate must run before them.
 	test.each( [ '/status', '/' ] )( 'refuses a superseded commit before %s', async path => {
-		expect( await get( path, SUPERSEDED ) ).toBe( HTTP_GONE );
+		expect( ( await get( path, SUPERSEDED ) ).status ).toBe( HTTP_GONE );
+	} );
+
+	test( 'loads HTML without a Refresh header that drops the query', async () => {
+		api.state.containers.set( container.Id, container );
+
+		const response = await get( '/foo?bar=baz', HEAD, 'text/html' );
+
+		expect( response.status ).toBe( 200 );
+		expect( response.body ).toContain( 'Starting container' );
+		expect( response.body ).toContain( 'window.location.reload()' );
+		expect( response.headers.refresh ).toBeUndefined();
+		expect( proxy ).not.toHaveBeenCalled();
+	} );
+
+	test( 'returns 503 with Retry-After to non-HTML requests while starting', async () => {
+		api.state.containers.set( container.Id, container );
+
+		const response = await get( '/' );
+
+		expect( response.status ).toBe( 503 );
+		expect( response.headers[ 'retry-after' ] ).toBe( '2' );
+		expect( response.body ).toBe( 'Container not ready' );
+		expect( proxy ).not.toHaveBeenCalled();
+	} );
+
+	test( 'proxies the original URL once the container is healthy', async () => {
+		api.state.containers.set( container.Id, container );
+		api.markContainerHealthy( container.Id );
+
+		const response = await get( '/foo?bar=baz' );
+
+		expect( response.body ).toBe( 'proxied' );
+		expect( proxy.mock.calls[ 0 ][ 0 ].url ).toBe( '/foo?bar=baz' );
+	} );
+
+	test( 'reports Starting then Ready as the container becomes healthy', async () => {
+		api.state.containers.set( container.Id, container );
+
+		expect( ( await get( '/status' ) ).body ).toBe( 'Starting' );
+		api.markContainerHealthy( container.Id );
+		expect( ( await get( '/status' ) ).body ).toBe( 'Ready' );
 	} );
 } );
